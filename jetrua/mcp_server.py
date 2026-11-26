@@ -1,4 +1,4 @@
-"""Minimal stdio JSON-RPC 2.0 MCP server exposing jetRUA to Claude Code, Codex, Cursor & AGY."""
+"""Minimal stdio JSON-RPC 2.0 MCP server exposing jetRUA to Claude Code, Codex & Cursor."""
 from __future__ import annotations
 
 import json

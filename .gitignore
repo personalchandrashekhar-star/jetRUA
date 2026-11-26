@@ -11,3 +11,7 @@ __pycache__/
 .DS_Store
 *.tmp
 artifacts/web_race_priors.json
+CONTEXT.md
+STATE.json
+artifacts/status.log
+artifacts/solo_priors.json

@@ -43,8 +43,8 @@ class BimanualYAMArena:
         self.model = mujoco.MjModel.from_xml_path(str(YAM_SCENE))
         self.data = mujoco.MjData(self.model)
         self.renderer = mujoco.Renderer(self.model, height, width)
-        self.l_jnt = ("L_waist", "L_shoulder", "L_elbow", "L_wrist_pitch", "L_wrist_roll")
-        self.r_jnt = ("R_waist", "R_shoulder", "R_elbow", "R_wrist_pitch", "R_wrist_roll")
+        self.l_jnt = ("L_joint1", "L_joint2", "L_joint3", "L_joint4", "L_joint5", "L_joint6")
+        self.r_jnt = ("R_joint1", "R_joint2", "R_joint3", "R_joint4", "R_joint5", "R_joint6")
         self.ctrl_steps = 0
 
     def _hide(self, names: tuple[str, ...]) -> None:
@@ -62,17 +62,19 @@ class BimanualYAMArena:
         mujoco.mj_resetData(self.model, self.data)
         if self.task == "packing":
             self._hide(("sort_board", "shape_coral", "shape_blue", "shape_gold", "shape_mint"))
-            l0, r0 = [-0.15, 0.15, 0.50, 0.45, 0.0, 0.02], [0.25, 0.20, 0.55, 0.40, 0.0, 0.02]
-            for nm, xy in (("pack_b", [-0.04 + rng.uniform(-0.02, 0.02), 0.09]), ("pack_c", [-0.06, -0.09 + rng.uniform(-0.02, 0.02)])):
+            l0, r0 = [-0.367, 1.605, 1.508, -1.474, 0.0, -0.367, 0.040], [0.367, 1.605, 1.508, -1.474, 0.0, 0.367, 0.040]
+            for nm, xy in (("pack_b", [0.10 + rng.uniform(-0.012, 0.012), 0.14]), ("pack_c", [0.10, -0.14 + rng.uniform(-0.012, 0.012)])):
                 qa = int(self.model.jnt_qposadr[self.model.body_jntadr[self.model.body(nm).id]])
                 self.data.qpos[qa : qa + 2] = xy
         else:
             self._hide(("pack_box", "pack_a", "pack_b", "pack_c"))
-            l0, r0 = [-0.22, 0.25, 0.72, 0.55, -0.3, 0.01], [0.40, 0.48, 0.78, 0.25, 0.1, 0.0]
+            l0, r0 = [-0.573, 1.972, 1.960, -1.558, 0.0, -0.573, 0.025], [0.598, 1.550, 1.374, -1.394, 0.0, 0.598, 0.035]
         ctrl = np.array(l0 + r0, dtype=np.float64)
         for i, v in enumerate(ctrl):
-            self.data.qpos[self.model.joint(self.model.actuator(i).id).qposadr[0]] = v
+            self.data.qpos[int(self.model.jnt_qposadr[self.model.actuator_trnid[i, 0]])] = v
             self.data.ctrl[i] = v
+        self.data.qpos[self.model.joint("L_right_finger").qposadr[0]] = -l0[6]
+        self.data.qpos[self.model.joint("R_right_finger").qposadr[0]] = -r0[6]
         mujoco.mj_forward(self.model, self.data)
         self.ctrl_steps = 0
         return self.observe()
@@ -109,17 +111,17 @@ class BimanualYAMArena:
         for cam in ("persp_cam", "top_cam", "left_wrist_cam", "right_wrist_cam"):
             self.renderer.update_scene(self.data, camera=cam)
             imgs[cam] = self.renderer.render().copy()
-        return {**imgs, "qpos": self.data.qpos[:12].copy()}
+        return {**imgs, "qpos": self.data.qpos[:14].copy()}
 
     def run_demo_cycle(self) -> tuple[bool, float]:
         wps = (
-            ([-0.42, 0.55, 0.92, 0.18, 0.0, 0.02], [0.58, 0.52, 0.88, 0.22, 0.0, 0.02]),
-            ([-0.42, 0.55, 0.92, 0.18, 0.0, -0.012], [0.58, 0.52, 0.88, 0.22, 0.0, -0.012]),
-            ([0.18, 0.35, 0.72, 0.35, 0.0, -0.012], [-0.15, 0.38, 0.78, 0.30, 0.0, -0.012]),
-            ([0.18, 0.48, 0.86, 0.22, 0.0, 0.018], [-0.15, 0.48, 0.86, 0.22, 0.0, 0.018]),
+            ([-0.367, 1.671, 1.029, -0.929, 0.0, -0.367, 0.040], [0.367, 1.674, 1.024, -0.920, 0.0, 0.367, 0.040]),
+            ([-0.367, 1.671, 1.029, -0.929, 0.0, -0.367, 0.002], [0.367, 1.674, 1.024, -0.920, 0.0, 0.367, 0.002]),
+            ([-0.576, 2.011, 2.028, -1.571, 0.0, -0.576, 0.002], [0.576, 2.011, 2.028, -1.571, 0.0, 0.576, 0.002]),
+            ([-0.576, 2.006, 1.641, -1.206, 0.0, -0.576, 0.040], [0.576, 2.006, 1.641, -1.206, 0.0, 0.576, 0.040]),
         )
         for l_tgt, r_tgt in wps:
-            c0, c1 = self.data.ctrl[:12].copy(), np.array(l_tgt + r_tgt, dtype=np.float64)
+            c0, c1 = self.data.ctrl[:14].copy(), np.array(l_tgt + r_tgt, dtype=np.float64)
             for i in range(1, 21):
                 s = 0.5 - 0.5 * np.cos(np.pi * i / 20)
                 self.step_ctrl((1 - s) * c0 + s * c1)

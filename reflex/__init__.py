@@ -1,4 +1,4 @@
-"""reflex: Sub-20s Domain-Randomized Manipulation Harness Powered by Gemini Neon."""
+"""reflex: 50 Hz Self-Calibrating Robot Manipulation Harness."""
 from __future__ import annotations
 
 import argparse
@@ -19,11 +19,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("info", help="Print installed embodiments, LIBERO/USD & active 1-paste LLM")
     a_cmd = sub.add_parser("auth", help="Configure any LLM from 1 pasted API key or URL")
     a_cmd.add_argument("paste"); a_cmd.add_argument("--model", default=None)
-    sub.add_parser("mcp", help="Run stdio MCP server for Claude Code, Codex, Cursor & AGY")
+    sub.add_parser("mcp", help="Run stdio MCP server for Claude Code, Codex & Cursor")
     b = sub.add_parser("bench", help="Run 0-token Tier 0 80-ep DR benchmark"); b.add_argument("--n", type=int, default=20)
     e = sub.add_parser("eval", help="Run Ep 1 -> Ep 5 compounding Tier 2 eval"); e.add_argument("--dump-packets", action="store_true")
     for name in ("run", "race"):
-        r = sub.add_parser(name, help="Launch anyact.ai Editorial Live Studio"); r.add_argument("--host", default="127.0.0.1"); r.add_argument("--port", type=int, default=8080)
+        r = sub.add_parser(name, help="Launch interactive jetRUA Studio"); r.add_argument("--host", default="127.0.0.1"); r.add_argument("--port", type=int, default=8080)
     argv_use = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(["run", *argv_use] if (not argv_use or argv_use[0].startswith("-")) else argv_use)
     if args.cmd == "info":

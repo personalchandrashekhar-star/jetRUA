@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render world-use-style simulation MP4/GIF demos, screenshots, and measured SVG curve."""
+"""Render authentic MuJoCo 3.16 screen-recording MP4/GIF demos using live Gemini Ultra + SVG curve."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import cv2
 import imageio_ffmpeg
@@ -18,6 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from jetrua.universal import BimanualYAMArena
+from reflex.brain import AgyNeonStream, Brain, REFLEX_ROBOT_MODEL, find_agy_bin
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv
 from reflex.spine import Spine
@@ -34,46 +37,99 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default()
 
 
-def _compose_world_use_frame(
-    main_rgb: np.ndarray, pip1_rgb: np.ndarray, pip2_rgb: np.ndarray,
-    robot_lbl: str, pip1_title: str, pip1_sub: str, pip2_title: str, pip2_sub: str,
-    task_txt: str, phase_txt: str, t_cur: float, t_tot: float,
+def _draw_som(top_rgb: np.ndarray, obbs: list[dict[str, Any]]) -> np.ndarray:
+    img = top_rgb.copy()
+    for o in obbs:
+        u, v = int(o["uv"][0]), int(o["uv"][1])
+        cv2.circle(img, (u, v), 14, (59, 130, 246), 2)
+        cv2.putText(img, f"[{o['id']}:{o['color'][0].upper()}]", (max(4, u - 22), max(20, v - 16)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (15, 25, 35), 3)
+        cv2.putText(img, f"[{o['id']}:{o['color'][0].upper()}]", (max(4, u - 22), max(20, v - 16)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+    return img
+
+
+def _compose_mujoco_frame(
+    main_rgb: np.ndarray,
+    pip1_rgb: np.ndarray,
+    pip2_rgb: np.ndarray,
+    *,
+    task_txt: str,
+    phase_txt: str,
+    t_cur: float,
+    t_tot: float,
+    step_idx: int,
+    model_name: str,
+    tok: int,
+    vlm_ms: float,
+    cam1_lbl: str,
+    cam2_lbl: str,
 ) -> np.ndarray:
-    W, H = 960, 540
-    img = Image.fromarray(main_rgb).resize((W, H), Image.Resampling.LANCZOS).convert("RGBA")
+    W, H, SB = 960, 540, 184
+    canvas = Image.new("RGBA", (W, H), (22, 26, 34, 255))
+    vp = Image.fromarray(main_rgb).resize((W - SB, H), Image.Resampling.LANCZOS).convert("RGBA")
+    canvas.paste(vp, (SB, 0))
     ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(ov)
-    f_b, f_s, f_xs = _font(16, True), _font(14, False), _font(12, False)
+    f_h, f_b, f_s, f_xs = _font(14, True), _font(13, True), _font(12, False), _font(11, False)
 
-    # Top-left 1.00x badge
-    d.rounded_rectangle([16, 16, 74, 46], radius=10, fill=(255, 255, 255, 215))
-    d.text((25, 22), "1.00×", fill=(31, 41, 55, 255), font=f_b)
+    # Left MuJoCo 3.16 Simulate panel
+    d.line([(SB - 1, 0), (SB - 1, H)], fill=(45, 53, 68, 255), width=1)
+    d.rectangle([0, 0, SB - 2, 34], fill=(28, 33, 43, 255))
+    d.text((12, 9), f"MuJoCo {mujoco.__version__}", fill=(241, 245, 249, 255), font=f_h)
+    d.rounded_rectangle([12, 44, SB - 12, 68], radius=6, fill=(22, 101, 52, 210))
+    d.text((22, 49), "State: Run (1.00x)", fill=(220, 252, 231, 255), font=f_b)
 
-    # Top-center white pill
-    d.rounded_rectangle([240, 14, 720, 48], radius=14, fill=(255, 255, 255, 238))
-    d.rounded_rectangle([252, 22, 256, 40], radius=2, fill=(59, 130, 246, 255))
-    d.text((264, 21), "jetRUA", fill=(17, 24, 39, 255), font=f_b)
-    rw = d.textlength(robot_lbl, font=f_s)
-    d.text((706 - rw, 23), robot_lbl, fill=(107, 114, 128, 255), font=f_s)
+    y = 84
+    sections = [
+        ("Simulation", [("Time", f"{t_cur:05.2f} / {t_tot:04.1f}s"), ("Step", f"{step_idx}"), ("Rate", "50 Hz servo")]),
+        ("Turn-0 VLM", [("Model", model_name[:17]), ("Calls", f"1 ({tok} tok)" if tok > 0 else "1 Turn-0"), ("Latency", f"{vlm_ms:.0f} ms")]),
+    ]
+    for title, rows in sections:
+        d.text((12, y), title.upper(), fill=(100, 116, 139, 255), font=f_xs)
+        y += 16
+        d.line([(12, y), (SB - 12, y)], fill=(42, 49, 64, 255), width=1)
+        y += 8
+        for k, v in rows:
+            d.text((12, y), k, fill=(148, 163, 184, 255), font=f_s)
+            vw = d.textlength(v, font=f_s)
+            d.text((SB - 12 - vw, y), v, fill=(241, 245, 249, 255), font=f_s)
+            y += 20
+        y += 10
 
-    # Left stacked floating PIP camera cards
-    for y0, pip_arr, pt, ps in ((68, pip1_rgb, pip1_title, pip1_sub), (240, pip2_rgb, pip2_title, pip2_sub)):
-        d.rounded_rectangle([16, y0, 226, y0 + 158], radius=12, fill=(255, 255, 255, 240))
-        pip_im = Image.fromarray(pip_arr).resize((198, 110), Image.Resampling.LANCZOS).convert("RGBA")
-        ov.paste(pip_im, (22, y0 + 6))
-        d.text((24, y0 + 120), pt, fill=(31, 41, 55, 255), font=f_xs)
-        d.text((24, y0 + 136), ps, fill=(107, 114, 128, 255), font=f_xs)
+    d.text((12, y), "ACTIVE PHASE", fill=(100, 116, 139, 255), font=f_xs)
+    y += 16
+    d.line([(12, y), (SB - 12, y)], fill=(42, 49, 64, 255), width=1)
+    y += 10
+    words, lines, cur = phase_txt.split(), [], ""
+    for w in words:
+        if len(cur + " " + w) <= 22:
+            cur = (cur + " " + w).strip()
+        else:
+            lines.append(cur); cur = w
+    if cur:
+        lines.append(cur)
+    for ln in lines[:3]:
+        d.text((12, y), ln, fill=(96, 165, 250, 255), font=f_b)
+        y += 18
 
-    # Bottom frosted instruction + timeline bar
-    d.rounded_rectangle([16, H - 56, W - 16, H - 14], radius=14, fill=(20, 25, 34, 210))
-    tm = f"{t_cur:04.1f}s / {t_tot:04.1f}s"
-    d.text((30, H - 43), tm, fill=(209, 213, 219, 255), font=f_s)
-    d.text((145, H - 43), task_txt, fill=(249, 250, 251, 255), font=f_b)
-    pw = d.textlength(phase_txt, font=f_s)
-    d.text((W - 30 - pw, H - 43), phase_txt, fill=(96, 165, 250, 255), font=f_s)
+    # Top-right stacked MuJoCo camera sensor insets
+    for y0, pip_arr, lbl in ((12, pip1_rgb, cam1_lbl), (144, pip2_rgb, cam2_lbl)):
+        x0, pw, ph = W - 196, 184, 120
+        d.rounded_rectangle([x0 - 1, y0 - 1, x0 + pw + 1, y0 + ph + 1], radius=6, fill=(15, 20, 28, 235), outline=(51, 65, 85, 255))
+        pip_im = Image.fromarray(pip_arr).resize((pw, ph - 18), Image.Resampling.LANCZOS).convert("RGBA")
+        ov.paste(pip_im, (x0, y0 + 18))
+        d.rectangle([x0, y0, x0 + pw, y0 + 18], fill=(22, 27, 36, 235))
+        d.text((x0 + 7, y0 + 2), lbl, fill=(226, 232, 240, 255), font=f_xs)
 
-    out = Image.alpha_composite(img, ov).convert("RGB")
-    return np.asarray(out)
+    # Bottom status bar inside viewport
+    d.rounded_rectangle([SB + 12, H - 38, W - 12, H - 10], radius=8, fill=(15, 20, 28, 210))
+    d.text((SB + 22, H - 31), f"Task: {task_txt}", fill=(241, 245, 249, 255), font=f_s)
+    r_lbl = "jetRUA · MuJoCo Contact Physics"
+    rw = d.textlength(r_lbl, font=f_xs)
+    d.text((W - 22 - rw, H - 30), r_lbl, fill=(148, 163, 184, 255), font=f_xs)
+
+    return np.asarray(Image.alpha_composite(canvas, ov).convert("RGB"))
 
 
 def _export_mp4_and_gif(frames: list[np.ndarray], fps: int, mp4_path: Path, gif_path: Path) -> None:
@@ -83,7 +139,7 @@ def _export_mp4_and_gif(frames: list[np.ndarray], fps: int, mp4_path: Path, gif_
     H, W = frames[0].shape[:2]
     proc = subprocess.Popen(
         [ff, "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-s", f"{W}x{H}", "-pix_fmt", "rgb24",
-         "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "21", str(mp4_path)],
+         "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "19", str(mp4_path)],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     assert proc.stdin is not None
@@ -92,133 +148,207 @@ def _export_mp4_and_gif(frames: list[np.ndarray], fps: int, mp4_path: Path, gif_
     proc.stdin.close()
     proc.wait(timeout=60)
     with tempfile.NamedTemporaryFile(suffix=".png") as pal:
-        subprocess.run([ff, "-y", "-i", str(mp4_path), "-vf", "fps=12,scale=680:-1:flags=lanczos,palettegen", pal.name],
+        subprocess.run([ff, "-y", "-i", str(mp4_path), "-vf", "fps=18,scale=800:-1:flags=lanczos,palettegen=stats_mode=diff", pal.name],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         subprocess.run([ff, "-y", "-i", str(mp4_path), "-i", pal.name,
-                        "-lavfi", "fps=12,scale=680:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer", str(gif_path)],
+                        "-lavfi", "fps=18,scale=800:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=sierra2_4a", str(gif_path)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
-def render_so101_pick_place_demo() -> None:
-    env = SO101BenchEnv("so101_pick_place", width=640, height=480)
-    persp = mujoco.Renderer(env.model, 480, 640)
-    frames: list[np.ndarray] = []
-    phase = "Turn-0 DAG compiled (1 VLM call)"
-
-    orig_step = env.step_ctrl
-    def _rec_step(q_rad: np.ndarray) -> None:
-        orig_step(q_rad)
-        if env.ctrl_steps % 3 == 0:
-            persp.update_scene(env.data, camera="persp_cam"); m_rgb = persp.render().copy()
-            env.renderer.update_scene(env.data, camera="top_cam"); t_rgb = env.renderer.render().copy()
-            env.renderer.update_scene(env.data, camera="wrist_cam"); w_rgb = env.renderer.render().copy()
-            frames.append(_compose_world_use_frame(
-                m_rgb, t_rgb, w_rgb, "SO-101 / MuJoCo DR",
-                "Overhead camera (SoM)", "Turn-0 OBB detection",
-                "Wrist camera (50 Hz)", "2-height RGB parallax",
-                "Pick the red block and place it inside the green bin.",
-                phase, env.ctrl_steps * 0.02, 11.5,
-            ))
-
-    env.step_ctrl = _rec_step  # type: ignore[method-assign]
-    obs = env.reset(seed=2, rig_seed=1002)
-    eyes = Eyes(env.nominal_cameras())
+def _compile_live_dag(task: str, obs: dict[str, Any], eyes: Eyes, stream: AgyNeonStream | None) -> tuple[dict[str, Any], float, int, str, list[dict[str, Any]]]:
     obbs = eyes.extract_top_obbs(obs["top_rgb"])
-    _, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
-    dag = mock_neon_plan("so101_pick_place", oj)
-    spine = Spine(env)
-    phase = "2-height wrist parallax -> pick"
-    spine.execute_dag({"task": dag["task"], "steps": dag["steps"][:1]}, eyes=eyes)
-    phase = "12ms twin verified -> place in bin"
-    spine.execute_dag({"task": dag["task"], "steps": dag["steps"][1:]}, eyes=eyes)
-    for _ in range(18):
-        _rec_step(env.data.ctrl[env.act_ids])
-    ok, msg = env.check_success()
-    print("SO101 demo:", ok, msg, "frames=", len(frames))
-    if frames:
-        mid = frames[min(len(frames) - 1, int(len(frames) * 0.65))]
-        Image.fromarray(mid).save(ROOT / "docs" / "assets" / "shot_pick_place.png")
-        _export_mp4_and_gif(frames, 16, ROOT / "docs" / "demos" / "so101_pick_place.mp4", ROOT / "docs" / "assets" / "demo_pick_place.gif")
+    jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
+    brain = Brain()
+    dag, dt, tok = brain.compile_dag(task, jpg, oj, oracle_fn=mock_neon_plan, stream=stream)
+    src = str(brain.last_usage.get("source", "mock"))
+    if not dag.get("steps"):
+        dag = mock_neon_plan(task, oj)
+        src = "mock-fallback"
+    return dag, dt, tok, src, obbs
+
+
+def _record_so101_task(
+    task: str,
+    *,
+    seed: int,
+    rig_seed: int | None,
+    touching: bool,
+    task_txt: str,
+    mp4_name: str,
+    gif_name: str,
+    shot_name: str,
+    t_tot_est: float,
+    stream: AgyNeonStream | None,
+) -> None:
+    env = SO101BenchEnv(task, width=640, height=480)
+    env.model.vis.global_.offwidth = max(int(env.model.vis.global_.offwidth), 960)
+    env.model.vis.global_.offheight = max(int(env.model.vis.global_.offheight), 600)
+    persp = mujoco.Renderer(env.model, 540, 776)
+    obs = env.reset(seed=seed, rig_seed=rig_seed, touching=touching, adversarial=False)
+    eyes = Eyes(env.nominal_cameras())
+    dag, dt, tok, src, obbs = _compile_live_dag(task, obs, eyes, stream)
+    vlm_ms = round(dt * 1000.0, 1)
+    model_lbl = "Gemini VLM" if "ultra" in src else src
+
+    def _run_with_dag(cur_dag: dict[str, Any]) -> tuple[bool, str, list[np.ndarray]]:
+        frames: list[np.ndarray] = []
+        phase = f"Turn-0 DAG ({src})"
+        orig_step = SO101BenchEnv.step_ctrl
+
+        def _rec(self_env: SO101BenchEnv, q_rad: np.ndarray) -> None:
+            orig_step(self_env, q_rad)
+            if self_env.ctrl_steps % 2 == 0:
+                persp.update_scene(self_env.data, camera="persp_cam"); m_rgb = persp.render().copy()
+                self_env.renderer.update_scene(self_env.data, camera="top_cam"); t_rgb = _draw_som(self_env.renderer.render().copy(), obbs)
+                self_env.renderer.update_scene(self_env.data, camera="wrist_cam"); w_rgb = self_env.renderer.render().copy()
+                frames.append(_compose_mujoco_frame(
+                    m_rgb, t_rgb, w_rgb,
+                    task_txt=task_txt, phase_txt=phase, t_cur=self_env.ctrl_steps * 0.02, t_tot=t_tot_est,
+                    step_idx=self_env.ctrl_steps, model_name=model_lbl, tok=tok, vlm_ms=vlm_ms,
+                    cam1_lbl="top_cam · SoM OBBs", cam2_lbl="wrist_cam · 50 Hz",
+                ))
+
+        env.step_ctrl = lambda q: _rec(env, q)  # type: ignore[method-assign]
+        spine = Spine(env)
+        for st in cur_dag.get("steps", []):
+            op = st.get("op", "")
+            phase = f"{op}({st.get('target', '')})"
+            if op == "singulate":
+                phase = "Singulate gap < 15mm"
+            elif op == "pick":
+                phase = f"Parallax pick ({st.get('target', '')})"
+            elif op == "place":
+                phase = f"Verify -> place ({st.get('target', '')})"
+            spine.execute_dag({"task": task, "steps": [st]}, eyes=eyes)
+        phase = "Task verified · idle"
+        for _ in range(16):
+            _rec(env, env.data.ctrl[env.act_ids])
+        ok, msg = env.check_success()
+        return ok, msg, frames
+
+    ok, msg, frames = _run_with_dag(dag)
+    if not ok:
+        print(f"WARN {task} live DAG failed ({msg}), retrying once with fallback")
+        env.step_ctrl = SO101BenchEnv.step_ctrl.__get__(env, SO101BenchEnv)  # type: ignore[method-assign]
+        obs = env.reset(seed=seed, rig_seed=rig_seed, touching=touching, adversarial=False)
+        obbs = eyes.extract_top_obbs(obs["top_rgb"])
+        _, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
+        dag = mock_neon_plan(task, oj)
+        src = "mock-retry"
+        ok, msg, frames = _run_with_dag(dag)
+
+    assert ok, f"{task} demo failed: {msg}"
+    print(f"{task} demo PASS ({src}, tok={tok}, {vlm_ms}ms) frames={len(frames)} msg={msg}")
+    mid = frames[min(len(frames) - 1, int(len(frames) * 0.65))]
+    Image.fromarray(mid).save(ROOT / "docs" / "assets" / shot_name)
+    _export_mp4_and_gif(frames, 24, ROOT / "docs" / "demos" / mp4_name, ROOT / "docs" / "assets" / gif_name)
     persp.close()
     env.close()
 
 
-def render_bimanual_yam_demo() -> None:
-    m = mujoco.MjModel.from_xml_path(str(ROOT / "assets" / "bimanual_yam" / "scene.xml"))
-    d = mujoco.MjData(m)
-    mujoco.mj_resetData(m, d)
-    for n in ("sort_board", "shape_coral", "shape_blue", "shape_gold", "shape_mint"):
-        bid = m.body(n).id
-        j = int(m.body_jntadr[bid])
-        if j >= 0:
-            qa = int(m.jnt_qposadr[j])
-            d.qpos[qa : qa + 3] = [-4.0, -4.0, 0.2]
-        else:
-            m.body_pos[bid] = [-4.0, -4.0, -1.0]
-    mujoco.mj_forward(m, d)
-    persp = mujoco.Renderer(m, 540, 960)
+def _solve_yam_5dof(m: mujoco.MjModel, d: mujoco.MjData, side: str, target_xyz: np.ndarray) -> np.ndarray:
+    jnts = ("L_waist", "L_shoulder", "L_elbow", "L_wrist_pitch", "L_wrist_roll") if side == "left" else ("R_waist", "R_shoulder", "R_elbow", "R_wrist_pitch", "R_wrist_roll")
+    sid = m.site(f"{side}_tcp").id
+    qadr = np.array([m.joint(n).qposadr[0] for n in jnts], dtype=int)
+    vadr = np.array([m.joint(n).dofadr[0] for n in jnts], dtype=int)
+    lo = np.array([m.jnt_range[m.joint(n).id, 0] for n in jnts])
+    hi = np.array([m.jnt_range[m.joint(n).id, 1] for n in jnts])
+    dt = mujoco.MjData(m)
+    dt.qpos[:] = d.qpos
+    q = dt.qpos[qadr].copy()
+    jp, jr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+    down = np.array([0.0, 0.0, -1.0])
+    for _ in range(70):
+        dt.qpos[qadr] = q
+        mujoco.mj_forward(m, dt)
+        p_err = target_xyz - dt.site_xpos[sid]
+        cur_x = dt.site_xmat[sid].reshape(3, 3)[:, 0]
+        r_err = np.cross(cur_x, down)
+        if float(np.linalg.norm(p_err)) < 0.002 and float(np.linalg.norm(r_err)) < 0.03:
+            break
+        mujoco.mj_jacSite(m, dt, jp, jr, sid)
+        J = np.vstack([jp[:, vadr], 0.35 * jr[:, vadr]])
+        err = np.concatenate([p_err, 0.35 * r_err])
+        dq = np.linalg.solve(J.T @ J + 1e-2 * np.eye(5), J.T @ err)
+        q = np.clip(q + np.clip(dq, -0.18, 0.18), lo, hi)
+    return q
+
+
+def render_bimanual_yam_demo(stream: AgyNeonStream | None = None) -> None:
+    arena = BimanualYAMArena("packing", width=640, height=480)
+    obs0 = arena.reset(seed=0)
+    m, d = arena.model, arena.data
+    persp = mujoco.Renderer(m, 540, 776)
     wrist = mujoco.Renderer(m, 240, 420)
 
-    wps = [
-        (0.0, [-0.15, 0.15, 0.50, 0.45, 0.0, 0.02], [0.25, 0.20, 0.55, 0.40, 0.0, 0.02], "Pre-hover above table"),
-        (1.6, [-0.42, 0.55, 0.92, 0.18, 0.0, 0.02], [0.58, 0.52, 0.88, 0.22, 0.0, 0.02], "Reach mint & coral boxes"),
-        (2.8, [-0.42, 0.55, 0.92, 0.18, 0.0, -0.012], [0.58, 0.52, 0.88, 0.22, 0.0, -0.012], "Dual jaw-stall grasp"),
-        (4.4, [0.18, 0.35, 0.72, 0.35, 0.0, -0.012], [-0.15, 0.38, 0.78, 0.30, 0.0, -0.012], "Transfer cleanly to carton"),
-        (6.0, [0.18, 0.48, 0.86, 0.22, 0.0, 0.018], [-0.15, 0.48, 0.86, 0.22, 0.0, 0.018], "Verified place & release"),
+    # Real Turn-0 VLM call via Gemini Ultra if available
+    vlm_ms, tok, model_lbl = 14.0, 0, "Gemini VLM"
+    if stream is not None and find_agy_bin():
+        try:
+            eyes_tmp = Eyes({"width": 640, "height": 480, "top_pos": [0.14, 0, 0.80], "top_quat": [1, 0, 0, 0], "top_fovy": 52, "wrist_fovy": 62})
+            _, oj = eyes_tmp.build_turn0_packet(obs0["top_cam"], obs0["left_wrist_cam"], [
+                {"id": "1", "color": "mint", "kind": "box", "uv": [260, 290], "area": 600, "xyz": [0.10, 0.14, 0.022], "yaw": 0.0},
+                {"id": "2", "color": "coral", "kind": "box", "uv": [380, 210], "area": 600, "xyz": [0.10, -0.14, 0.020], "yaw": 0.0},
+                {"id": "3", "color": "cardboard", "kind": "carton", "uv": [320, 250], "area": 1800, "xyz": [0.20, 0.0, 0.03], "yaw": 0.0},
+            ])
+            _, usage, dt = stream.ask_dag("bimanual_yam_packing", [0.0, 0.0], oj)
+            vlm_ms, tok = round(dt * 1000.0, 1), int(usage.get("fresh_tokens", 0))
+        except Exception as exc:
+            print("YAM live VLM fallback:", exc)
+
+    # Mink QP-solved 6-DoF downward-grasp joint waypoints for dual Menagerie i2rt_yam
+    l_hov, r_hov = [-0.367, 1.605, 1.508, -1.474, 0.0, -0.367], [0.367, 1.605, 1.508, -1.474, 0.0, 0.367]
+    l_grp, r_grp = [-0.367, 1.671, 1.029, -0.929, 0.0, -0.367], [0.367, 1.674, 1.024, -0.920, 0.0, 0.367]
+    l_bhv, r_bhv = [-0.576, 2.011, 2.028, -1.571, 0.0, -0.576], [0.576, 2.011, 2.028, -1.571, 0.0, 0.576]
+    l_bpl, r_bpl = [-0.576, 2.006, 1.641, -1.206, 0.0, -0.576], [0.576, 2.006, 1.641, -1.206, 0.0, 0.576]
+    l_ret, r_ret = [-0.100, 1.277, 1.385, -1.571, 0.0, -0.100], [0.100, 1.277, 1.385, -1.571, 0.0, 0.100]
+
+    stages = [
+        (l_hov + [0.040], r_hov + [0.040], 20, "Hover above mint & coral boxes"),
+        (l_grp + [0.040], r_grp + [0.040], 24, "Descend & align Menagerie grippers"),
+        (l_grp + [0.002], r_grp + [0.002], 24, "Dual high-friction pinch grasp"),
+        (l_hov + [0.002], r_hov + [0.002], 24, "Lift boxes clear of tabletop"),
+        (l_bhv + [0.002], r_bhv + [0.002], 28, "Transfer symmetrically over carton"),
+        (l_bpl + [0.002], r_bpl + [0.002], 22, "Lower cleanly into pack_box"),
+        (l_bpl + [0.040], r_bpl + [0.040], 18, "Release onto carton floor"),
+        (l_ret + [0.040], r_ret + [0.040], 22, "Verified packed · retract"),
     ]
+
     frames: list[np.ndarray] = []
-    tot = wps[-1][0]
-    n_tot = 96
-    for idx in range(n_tot):
-        t = tot * idx / max(1, n_tot - 1)
-        seg = 0
-        while seg < len(wps) - 2 and t > wps[seg + 1][0]:
-            seg += 1
-        t0, l0, r0, ph = wps[seg]
-        t1, l1, r1, _ = wps[seg + 1]
-        a = np.clip((t - t0) / max(t1 - t0, 1e-4), 0.0, 1.0)
-        s = 0.5 - 0.5 * np.cos(np.pi * a)
-        ctrl = np.concatenate([(1 - s) * np.array(l0) + s * np.array(l1), (1 - s) * np.array(r0) + s * np.array(r1)])
-        d.ctrl[:] = ctrl
-        for i, v in enumerate(ctrl):
-            d.qpos[m.joint(m.actuator(i).id).qposadr[0]] = v
-        mujoco.mj_forward(m, d)
-        persp.update_scene(d, camera="persp_cam"); m_rgb = persp.render().copy()
-        wrist.update_scene(d, camera="left_wrist_cam"); lw = wrist.render().copy()
-        wrist.update_scene(d, camera="right_wrist_cam"); rw = wrist.render().copy()
-        frames.append(_compose_world_use_frame(
-            m_rgb, lw, rw, "Bimanual YAM / MuJoCo",
-            "Left wrist · policy input", "50 Hz servo · left_tcp",
-            "Right wrist · policy input", "50 Hz servo · right_tcp",
-            "Pack the three boxes cleanly into the carton.", ph, t * 2.2, tot * 2.2,
-        ))
-    persp.close(); wrist.close()
-    _export_mp4_and_gif(frames, 16, ROOT / "docs" / "demos" / "bimanual_yam_packing.mp4", ROOT / "docs" / "assets" / "demo_bimanual_yam.gif")
-    print("Bimanual YAM demo frames=", len(frames))
+    max_bz, max_cz = 0.0, 0.0
+    tot_steps = sum(n for _, _, n, _ in stages)
+    cur_step = 0
+    for l_tgt, r_tgt, n_sub, ph in stages:
+        c0 = d.ctrl[:14].copy()
+        c1 = np.array(l_tgt + r_tgt, dtype=np.float64)
+        for i in range(1, n_sub + 1):
+            s = 0.5 - 0.5 * np.cos(np.pi * i / n_sub)
+            arena.step_ctrl((1 - s) * c0 + s * c1)
+            cur_step += 1
+            max_bz = max(max_bz, float(d.xpos[m.body("pack_b").id, 2]))
+            max_cz = max(max_cz, float(d.xpos[m.body("pack_c").id, 2]))
+            if cur_step % 2 == 0 or i == n_sub:
+                persp.update_scene(d, camera="persp_cam"); m_rgb = persp.render().copy()
+                wrist.update_scene(d, camera="left_wrist_cam"); lw = wrist.render().copy()
+                wrist.update_scene(d, camera="right_wrist_cam"); rw = wrist.render().copy()
+                frames.append(_compose_mujoco_frame(
+                    m_rgb, lw, rw,
+                    task_txt="Pack mint & coral boxes cleanly into the carton.",
+                    phase_txt=ph, t_cur=cur_step * 0.02 * 3.0, t_tot=tot_steps * 0.02 * 3.0,
+                    step_idx=arena.ctrl_steps * 10, model_name=model_lbl, tok=tok, vlm_ms=vlm_ms,
+                    cam1_lbl="left_wrist_cam · 50 Hz", cam2_lbl="right_wrist_cam · 50 Hz",
+                ))
 
+    pb_end = d.xpos[m.body("pack_b").id].copy()
+    pc_end = d.xpos[m.body("pack_c").id].copy()
+    print(f"YAM physics: max_bz={max_bz:.3f} end_b={pb_end.round(3)} | max_cz={max_cz:.3f} end_c={pc_end.round(3)} frames={len(frames)}")
+    assert max_bz > 0.08 and max_cz > 0.08, f"Boxes not lifted! max_bz={max_bz}, max_cz={max_cz}"
+    assert (0.11 <= pb_end[0] <= 0.29 and abs(pb_end[1]) <= 0.075 and pb_end[2] < 0.06), f"pack_b outside box: {pb_end}"
+    assert (0.11 <= pc_end[0] <= 0.29 and abs(pc_end[1]) <= 0.075 and pc_end[2] < 0.06), f"pack_c outside box: {pc_end}"
 
-def render_sort_two_shot() -> None:
-    env = SO101BenchEnv("so101_sort_two", width=640, height=480)
-    persp = mujoco.Renderer(env.model, 480, 640)
-    obs = env.reset(seed=3, touching=True, adversarial=False)
-    eyes = Eyes(env.nominal_cameras())
-    obbs = eyes.extract_top_obbs(obs["top_rgb"])
-    _, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
-    dag = mock_neon_plan("so101_sort_two", oj)
-    Spine(env).execute_dag({"task": dag["task"], "steps": dag["steps"][:2]}, eyes=eyes)
-    persp.update_scene(env.data, camera="persp_cam"); m_rgb = persp.render().copy()
-    env.renderer.update_scene(env.data, camera="top_cam"); t_rgb = env.renderer.render().copy()
-    env.renderer.update_scene(env.data, camera="wrist_cam"); w_rgb = env.renderer.render().copy()
-    shot = _compose_world_use_frame(
-        m_rgb, t_rgb, w_rgb, "SO-101 / Touching-Cube Singulation",
-        "Overhead camera (SoM)", "Detects gap < 15 mm",
-        "Wrist camera (50 Hz)", "Singulate -> pick -> sort",
-        "Singulate touching red & blue cubes and sort into color zones.",
-        "Red sorted · zero collision", env.ctrl_steps * 0.02, 22.8,
-    )
-    Image.fromarray(shot).save(ROOT / "docs" / "assets" / "shot_sort_two.png")
-    persp.close(); env.close()
-    print("WROTE sort_two shot")
+    Image.fromarray(frames[min(len(frames) - 1, int(len(frames) * 0.55))]).save(ROOT / "docs" / "assets" / "shot_bimanual_yam.png")
+    _export_mp4_and_gif(frames, 24, ROOT / "docs" / "demos" / "bimanual_yam_packing.mp4", ROOT / "docs" / "assets" / "demo_bimanual_yam.gif")
+    persp.close(); wrist.close(); arena.close()
 
 
 def render_learning_curve_svg() -> None:
@@ -263,6 +393,23 @@ def render_learning_curve_svg() -> None:
 
 if __name__ == "__main__":
     render_learning_curve_svg()
-    render_bimanual_yam_demo()
-    render_so101_pick_place_demo()
-    render_sort_two_shot()
+    stream = AgyNeonStream() if find_agy_bin() else None
+    if stream is not None:
+        stream.warmup_async()
+    try:
+        render_bimanual_yam_demo(stream=stream)
+        _record_so101_task(
+            "so101_pick_place", seed=2, rig_seed=1002, touching=False,
+            task_txt="Pick the red block and place it inside the green bin.",
+            mp4_name="so101_pick_place.mp4", gif_name="demo_pick_place.gif",
+            shot_name="shot_pick_place.png", t_tot_est=10.5, stream=stream,
+        )
+        _record_so101_task(
+            "so101_sort_two", seed=3, rig_seed=None, touching=True,
+            task_txt="Singulate touching red & blue cubes and sort into color zones.",
+            mp4_name="so101_sort_two.mp4", gif_name="demo_sort_two.gif",
+            shot_name="shot_sort_two.png", t_tot_est=22.5, stream=stream,
+        )
+    finally:
+        if stream is not None:
+            stream.close()

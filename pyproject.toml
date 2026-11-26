@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jetrua"
 version = "0.1.0"
-description = "jetRUA: Sub-20s Domain-Randomized SO-101 Manipulation Harness Powered by Gemini Neon"
+description = "jetRUA: 50 Hz Self-Calibrating Robot Manipulation Harness for Any LLM, OpenUSD, LIBERO & LeRobot"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

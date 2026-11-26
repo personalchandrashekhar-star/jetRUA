@@ -6,7 +6,8 @@
   </visual>
   <asset>
     <texture type="skybox" builtin="gradient" rgb1="0.78 0.80 0.84" rgb2="0.45 0.48 0.52" width="256" height="512"/>
-    <texture name="table_tex" type="2d" builtin="flat" rgb1="0.86 0.82 0.74" width="64" height="64"/>
+    <texture name="table_tex" type="2d" builtin="flat" rgb1="0.78 0.75 0.69" width="64" height="64"/>
+    <texture name="floor_tex" type="2d" builtin="checker" rgb1="0.19 0.24 0.31" rgb2="0.13 0.17 0.23" mark="edge" markrgb="0.30 0.36 0.44" width="256" height="256"/>
     <material name="table_mat" texture="table_tex" specular="0.08" shininess="0.15"/>
     <material name="red_cube_mat" rgba="0.92 0.12 0.12 1" specular="0.2" shininess="0.3"/>
     <material name="blue_cube_mat" rgba="0.12 0.32 0.92 1" specular="0.2" shininess="0.3"/>
@@ -15,7 +16,7 @@
     <material name="zone_red_mat" rgba="0.85 0.35 0.35 1" specular="0.05" shininess="0.1"/>
     <material name="zone_blue_mat" rgba="0.35 0.50 0.88 1" specular="0.05" shininess="0.1"/>
     <material name="zone_sweep_mat" rgba="0.18 0.68 0.32 1" specular="0.05" shininess="0.1"/>
-    <material name="floor_mat" rgba="0.38 0.37 0.36 1"/>
+    <material name="floor_mat" texture="floor_tex" texrepeat="6 6"/>
   </asset>
   <default>
     <default class="cube">

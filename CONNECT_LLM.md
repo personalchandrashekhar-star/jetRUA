@@ -7,7 +7,7 @@
 jetrua auth "<PASTE_ANY_KEY_OR_URL>"
 ```
 
-## Option B — In the Browser Studio (`http://127.0.0.1:8080`)
+## Option B — In the Interactive Studio
 Click **`Connect LLM — 1 Paste`** in the top bar, paste your key or URL, and click **`Save`**.
 
 ## Auto-Detection Table
@@ -17,7 +17,7 @@ Click **`Connect LLM — 1 Paste`** in the top bar, paste your key or URL, and c
 | `sk-or-...` | OpenRouter | `google/gemini-2.5-flash` | Token API |
 | `sk-...` | OpenAI | `gpt-4.1` | Token API |
 | `AIza...` | Google Gemini REST | `gemini-2.5-flash` | Token API |
-| `http://localhost:11434/v1` / `ollama` | Local Ollama / vLLM | `qwen2.5-vl` | Free (local) |
-| `ultra` / `agy` | Google Gemini Ultra (`agy`) | `gemini-4-neon-low` | `$0` on Ultra plan |
+| `ollama` / `<OPENAI_BASE_URL>` | Local Ollama / vLLM | `qwen2.5-vl` | Free (local) |
+| `ultra` | Google Gemini CLI | `gemini-2.5-flash` | Plan auth |
 
 All keys are saved with `0600` permissions in `.env` (gitignored).

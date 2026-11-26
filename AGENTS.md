@@ -1,12 +1,11 @@
 # Agent Integration Guide (`AGENTS.md`)
 
-**jetRUA** gives coding agents (`Claude Code`, `Codex`, `Cursor`, `Antigravity`) sub-20s physical manipulation control without depth sensors or heavy GPU checkpoints.
+**jetRUA** gives coding agents (`Claude Code`, `Codex`, `Cursor`) sub-20s physical manipulation control without depth sensors or heavy GPU checkpoints.
 
 ## 1-Line MCP Registration
 ```bash
 claude mcp add jetrua -- jetrua mcp   # Claude Code
 codex mcp add jetrua -- jetrua mcp    # OpenAI Codex CLI
-agy mcp add jetrua -- jetrua mcp      # Antigravity CLI
 ```
 
 ## Tools Exposed by `jetrua mcp`

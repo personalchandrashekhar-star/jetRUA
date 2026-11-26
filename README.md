@@ -10,16 +10,14 @@
 [![Tests](https://github.com/personalchandrashekhar-star/jetRUA/actions/workflows/ci.yml/badge.svg)](https://github.com/personalchandrashekhar-star/jetRUA/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3b82f6.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
-[![MCP Ready](https://img.shields.io/badge/MCP-Claude%20%7C%20Codex%20%7C%20Cursor%20%7C%20AGY-10b981.svg)](./AGENTS.md)
+[![MCP Ready](https://img.shields.io/badge/MCP-Claude%20%7C%20Codex%20%7C%20Cursor-10b981.svg)](./AGENTS.md)
 [![Embodiments](https://img.shields.io/badge/Robots-YAM%20%7C%20LIBERO%20%7C%20SO101%20%7C%20OpenUSD-f59e0b.svg)](#robots-libero--openusd)
 
 </div>
 
-**jetRUA** turns any frontier LLM or coding agent (**Claude, GPT, Gemini, OpenRouter, Ollama, or 0-key Gemini Ultra**) into a **50 Hz self-calibrating robot controller** — solving tabletop, bimanual, and LIBERO manipulation in **14.3 s** instead of **280 s** (`19.6×` faster wall-clock, `−97%` model calls, `0` depth sensors, `< 1 GB` RAM).
+**jetRUA** turns any LLM or coding agent into a **50 Hz self-calibrating robot controller** — solving tabletop, bimanual, and LIBERO tasks in **14.3 s** instead of **280 s** (19.6× faster, 1 model call, no depth sensors). The model inspects the scene once at Turn 0; **jetRUA** dry-runs physics on CPU, servos at 50 Hz, and calibrates camera offsets across episodes.
 
-The model looks at dual camera images once at Turn 0, picks objects, and emits a tiny JSON DAG. **jetRUA** runs a `12 ms` dual-`MjData` CPU dry-run, resolves depth via **2-height wrist parallax**, runs a **50 Hz visual servo & jaw-stall controller**, and learns camera extrinsics automatically across episodes into `priors.json`.
-
-[Benchmarks](#benchmarks) · [5-Line Quickstart](#5-line-quickstart) · [1-Paste Any LLM](#1-paste-any-llm) · [Give It to an Agent (MCP)](#give-it-to-an-agent-mcp) · [Robots, LIBERO & OpenUSD](#robots-libero--openusd) · [Live Studio](#live-studio)
+[Quickstart](#5-line-quickstart) · [Connect LLM](#1-paste-any-llm)
 
 ---
 
@@ -43,22 +41,22 @@ All simulation videos run continuous unpaused MuJoCo physics at `1.00×` wall-cl
 
 ### Bimanual YAM packing
 
-Both 6-DoF i2rt-style YAM arms coordinate from a single Turn-0 instruction with dual `Left wrist` and `Right wrist` 50 Hz visual feedback (`[▶ Watch MP4](./docs/demos/bimanual_yam_packing.mp4)`).
+Both 6-DoF i2rt-style YAM arms coordinate from a single Turn-0 instruction with dual `Left wrist` and `Right wrist` 50 Hz visual feedback ([▶ Watch MP4](./docs/demos/bimanual_yam_packing.mp4)).
 
 <p align="center">
-  <img src="./docs/assets/demo_bimanual_yam.gif" alt="jetRUA Bimanual YAM packing demo" width="100%">
+  <img src="./docs/assets/demo_bimanual_yam.gif" alt="jetRUA Bimanual YAM packing MuJoCo recording" width="100%">
 </p>
 
 ### Camera-bumped pick, 2-height parallax & singulation
 
-Even with `±2 cm / ±3.5°` overhead camera perturbation and zero simulated depth, **jetRUA** solves depth via 2-height wrist parallax (`[▶ Watch MP4](./docs/demos/so101_pick_place.mp4)`) and singulates touching cubes (`< 15 mm` gap) cleanly before grasping.
+Even with `±2 cm / ±3.5°` overhead camera perturbation and zero simulated depth, **jetRUA** solves depth via 2-height wrist parallax ([▶ Watch Pick-Place MP4](./docs/demos/so101_pick_place.mp4)) and singulates touching cubes (`< 15 mm` gap) before sorting ([▶ Watch Singulation & Sort MP4](./docs/demos/so101_sort_two.mp4)).
 
 <p align="center">
-  <img src="./docs/assets/demo_pick_place.gif" alt="jetRUA SO-101 pick-place with 2-height parallax demo" width="100%">
+  <img src="./docs/assets/demo_pick_place.gif" alt="jetRUA SO-101 pick-place with 2-height parallax MuJoCo recording" width="100%">
 </p>
 
 <p align="center">
-  <img src="./docs/assets/shot_sort_two.png" alt="Touching-cube singulation screenshot" width="100%">
+  <img src="./docs/assets/demo_sort_two.gif" alt="jetRUA SO-101 touching-cube singulation & sorting MuJoCo recording" width="100%">
 </p>
 
 | Metric | Multi-Turn REPL RUA (`AMP1`) | **jetRUA (`Ep 1` Cold)** | **jetRUA (`Ep 5` Calibrated)** | Delta |
@@ -81,7 +79,7 @@ Designed to feel as immediate as **LeRobot**:
 git clone https://github.com/personalchandrashekhar-star/jetRUA.git && cd jetRUA
 pip install -e .
 jetrua info              # inspect detected robots, LIBERO/OpenUSD & active LLM
-jetrua                   # launches the editorial Live Studio at http://127.0.0.1:8080
+jetrua                   # launch interactive Studio
 ```
 
 ```python
@@ -108,11 +106,11 @@ Never configure provider YAML boilerplate. Paste **any single key or URL** in Py
 | `sk-or-...` | **OpenRouter** | `google/gemini-2.5-flash` |
 | `sk-...` | **OpenAI Chat Completions** | `gpt-4.1` |
 | `AIza...` | **Google Gemini REST (JSON Mode)** | `gemini-2.5-flash` |
-| `http://localhost:11434/v1` / `ollama` | **Local Ollama / vLLM** | `qwen2.5-vl` |
-| `ultra` / `agy` | **Google Gemini Ultra (`agy` warm pipe, $0 API billing)** | `gemini-4-neon-low` |
+| `ollama` / `<OPENAI_BASE_URL>` | **Local Ollama / vLLM / OpenAI-compatible** | `qwen2.5-vl` |
+| `ultra` | **Google Gemini CLI (warm stream pipe)** | `gemini-2.5-flash` |
 
 ```bash
-jetrua auth "sk-ant-..."     # works identically for AIza..., sk-..., sk-or-..., http://..., or "ultra"
+jetrua auth "sk-ant-..."     # works identically for AIza..., sk-..., sk-or-..., or ollama
 ```
 
 See [`CONNECT_LLM.md`](./CONNECT_LLM.md) for custom endpoints & JSON-schema tuning.
@@ -126,11 +124,10 @@ See [`CONNECT_LLM.md`](./CONNECT_LLM.md) for custom endpoints & JSON-schema tuni
 `jetRUA` ships a built-in stdio **MCP server** (`jetrua mcp`) and agent playbook ([`AGENTS.md`](./AGENTS.md)) so your coding agent can inspect cameras, run `12 ms` dry-runs, and operate any robot directly:
 
 <details>
-<summary><b>Claude Code · OpenAI Codex · Cursor · Antigravity 1-line setup</b></summary>
+<summary><b>Claude Code · OpenAI Codex · Cursor 1-line setup</b></summary>
 
 - **Claude Code:** `claude mcp add jetrua -- jetrua mcp`
 - **OpenAI Codex CLI:** `codex mcp add jetrua -- jetrua mcp`
-- **Antigravity (`agy`):** `agy mcp add jetrua -- jetrua mcp`
 - **Cursor (`.cursor/mcp.json`):**
   ```json
   { "mcpServers": { "jetrua": { "command": "jetrua", "args": ["mcp"] } } }
@@ -173,10 +170,10 @@ usd_bot.run("pick the red block and place it in the tray")
 
 ---
 
-## Live Studio
+## Studio
 
-Launch the editorial Live Studio (Bimanual YAM + SO-101, live wrist-cam policy tiles, and 1-Paste LLM switcher) at `http://127.0.0.1:8080`:
+Inspect live camera feeds, Turn-0 action graphs, and episode-to-episode `priors.json` calibration in the interactive Studio:
 
 ```bash
-jetrua --port 8080
+jetrua
 ```

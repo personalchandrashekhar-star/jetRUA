@@ -1,159 +1,401 @@
 <mujoco model="jetrua_bimanual_yam">
-  <compiler angle="radian" autolimits="true"/>
-  <option timestep="0.002" integrator="implicitfast" cone="elliptic" iterations="50" impratio="10"/>
-  <statistic center="0.05 0 0.14" extent="0.9"/>
+  <compiler angle="radian" meshdir="assets"/>
+
+  <option impratio="10" integrator="implicitfast" cone="elliptic" iterations="50"/>
+
+  <statistic extent="0.95" center="0.14 0 0.14"/>
+
   <visual>
     <global azimuth="180" elevation="-24" offwidth="1280" offheight="800"/>
-    <quality shadowsize="4096" offsamples="4"/>
-    <headlight diffuse="0.18 0.18 0.18" ambient="0.20 0.20 0.20" specular="0.10 0.10 0.10"/>
+    <headlight ambient="0.22 0.22 0.22" diffuse="0.28 0.28 0.28" specular="0.1 0.1 0.1"/>
   </visual>
-  <asset>
-    <texture type="skybox" builtin="gradient" rgb1="0.88 0.89 0.91" rgb2="0.72 0.75 0.80" width="256" height="512"/>
-    <texture name="birch" type="2d" builtin="flat" rgb1="0.82 0.70 0.54" width="64" height="64"/>
-    <material name="table_mat" texture="birch" specular="0.12" shininess="0.2"/>
-    <material name="yam_white" rgba="0.94 0.95 0.97 1" specular="0.35" shininess="0.45"/>
-    <material name="yam_black" rgba="0.11 0.12 0.15 1" specular="0.25" shininess="0.3"/>
-    <material name="cardboard" rgba="0.76 0.63 0.46 1" specular="0.05" shininess="0.1"/>
-    <material name="board_white" rgba="0.95 0.95 0.96 1" specular="0.15" shininess="0.2"/>
-    <material name="tray_dark" rgba="0.28 0.29 0.33 1" specular="0.1" shininess="0.15"/>
-    <material name="pastel_blue" rgba="0.42 0.64 0.88 1" specular="0.2" shininess="0.3"/>
-    <material name="pastel_mint" rgba="0.44 0.76 0.58 1" specular="0.2" shininess="0.3"/>
-    <material name="pastel_coral" rgba="0.90 0.45 0.30 1" specular="0.2" shininess="0.3"/>
-    <material name="pastel_gold" rgba="0.93 0.75 0.22 1" specular="0.2" shininess="0.3"/>
-  </asset>
+
   <default>
-    <joint damping="1.2" armature="0.02"/>
-    <position kp="60" kv="5"/>
-    <geom contype="1" conaffinity="1" condim="4" friction="0.85 0.02 0.002"/>
+    <default class="L_main">
+      <default class="L_yam">
+        <joint frictionloss="0.1"/>
+        <general input="pos" biastype="affine" biasprm="0 -1"/>
+        <default class="L_dm4340">
+          <joint armature="0.032"/>
+          <general forcerange="-28 28" gainprm="40" biasprm="0 -40 -2.5"/>
+        </default>
+        <default class="L_dm4310">
+          <joint armature="0.0018"/>
+          <general forcerange="-10 10" gainprm="10" biasprm="0 -10 -1"/>
+        </default>
+        <default class="L_visual">
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" material="black"/>
+        </default>
+        <default class="L_collision">
+          <geom type="capsule" group="3"/>
+          <default class="L_sphere_collision">
+            <geom size="0.0006 0 0" type="sphere" rgba="1 0 0 1"/>
+          </default>
+        </default>
+        <default class="L_finger">
+          <joint type="slide" armature="0.1"/>
+          <general ctrlrange="0 0.041" gainprm="100" biasprm="0 -100 -10"/>
+        </default>
+      </default>
+    </default>
+    <default class="R_main">
+      <default class="R_yam">
+        <joint frictionloss="0.1"/>
+        <general input="pos" biastype="affine" biasprm="0 -1"/>
+        <default class="R_dm4340">
+          <joint armature="0.032"/>
+          <general forcerange="-28 28" gainprm="40" biasprm="0 -40 -2.5"/>
+        </default>
+        <default class="R_dm4310">
+          <joint armature="0.0018"/>
+          <general forcerange="-10 10" gainprm="10" biasprm="0 -10 -1"/>
+        </default>
+        <default class="R_visual">
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" material="black"/>
+        </default>
+        <default class="R_collision">
+          <geom type="capsule" group="3"/>
+          <default class="R_sphere_collision">
+            <geom size="0.0006 0 0" type="sphere" rgba="1 0 0 1"/>
+          </default>
+        </default>
+        <default class="R_finger">
+          <joint type="slide" armature="0.1"/>
+          <general ctrlrange="0 0.041" gainprm="100" biasprm="0 -100 -10"/>
+        </default>
+      </default>
+    </default>
   </default>
+
+  <asset>
+    <texture type="skybox" colorspace="auto" name="sky" builtin="gradient" rgb1="0.22 0.3 0.42" rgb2="0.08 0.11 0.16" width="256" height="1536"/>
+    <texture type="2d" colorspace="auto" name="ground" builtin="checker" mark="edge" rgb1="0.2 0.28 0.38" rgb2="0.12 0.18 0.26" markrgb="0.45 0.55 0.68" width="256" height="256"/>
+    <texture type="2d" colorspace="auto" name="birch" builtin="flat" rgb1="0.82 0.7 0.54" width="64" height="64"/>
+    <material name="floor_mat" texture="ground" texrepeat="6 6" texuniform="true" reflectance="0.12"/>
+    <material name="table_mat" texture="birch" specular="0.12" shininess="0.2"/>
+    <material name="cardboard" specular="0.05" shininess="0.1" rgba="0.76 0.63 0.46 1"/>
+    <material name="board_white" specular="0.15" shininess="0.2" rgba="0.95 0.95 0.96 1"/>
+    <material name="tray_dark" specular="0.1" shininess="0.15" rgba="0.28 0.29 0.33 1"/>
+    <material name="pastel_blue" specular="0.2" shininess="0.3" rgba="0.42 0.64 0.88 1"/>
+    <material name="pastel_mint" specular="0.2" shininess="0.3" rgba="0.44 0.76 0.58 1"/>
+    <material name="pastel_coral" specular="0.2" shininess="0.3" rgba="0.9 0.45 0.3 1"/>
+    <material name="pastel_gold" specular="0.2" shininess="0.3" rgba="0.93 0.75 0.22 1"/>
+    <material name="L_black" rgba="0.25 0.25 0.25 1"/>
+    <material name="L_white" rgba="0.9 0.9 0.9 1"/>
+    <material name="R_black" rgba="0.25 0.25 0.25 1"/>
+    <material name="R_white" rgba="0.9 0.9 0.9 1"/>
+    <mesh name="L_model2" content_type="model/stl" file="model2.stl"/>
+    <mesh name="L_model2__2" content_type="model/stl" file="model2__2.stl"/>
+    <mesh name="L_model2__3" content_type="model/stl" file="model2__3.stl"/>
+    <mesh name="L_model2__4" content_type="model/stl" file="model2__4.stl"/>
+    <mesh name="L_model2__5" content_type="model/stl" file="model2__5.stl"/>
+    <mesh name="L_model2__6" content_type="model/stl" file="model2__6.stl"/>
+    <mesh name="L_model2__7" content_type="model/stl" file="model2__7.stl"/>
+    <mesh name="L_model2__8" content_type="model/stl" file="model2__8.stl"/>
+    <mesh name="L_model2__9" content_type="model/stl" file="model2__9.stl"/>
+    <mesh name="L_model2__10" content_type="model/stl" file="model2__10.stl"/>
+    <mesh name="L_model2__11" content_type="model/stl" file="model2__11.stl"/>
+    <mesh name="L_model2__12" content_type="model/stl" file="model2__12.stl"/>
+    <mesh name="L_model2__13" content_type="model/stl" file="model2__13.stl"/>
+    <mesh name="L_model2__14" content_type="model/stl" file="model2__14.stl"/>
+    <mesh name="L_model2__15" content_type="model/stl" file="model2__15.stl"/>
+    <mesh name="L_model2__16" content_type="model/stl" file="model2__16.stl"/>
+    <mesh name="L_model2__17" content_type="model/stl" file="model2__17.stl"/>
+    <mesh name="R_model2" content_type="model/stl" file="model2.stl"/>
+    <mesh name="R_model2__2" content_type="model/stl" file="model2__2.stl"/>
+    <mesh name="R_model2__3" content_type="model/stl" file="model2__3.stl"/>
+    <mesh name="R_model2__4" content_type="model/stl" file="model2__4.stl"/>
+    <mesh name="R_model2__5" content_type="model/stl" file="model2__5.stl"/>
+    <mesh name="R_model2__6" content_type="model/stl" file="model2__6.stl"/>
+    <mesh name="R_model2__7" content_type="model/stl" file="model2__7.stl"/>
+    <mesh name="R_model2__8" content_type="model/stl" file="model2__8.stl"/>
+    <mesh name="R_model2__9" content_type="model/stl" file="model2__9.stl"/>
+    <mesh name="R_model2__10" content_type="model/stl" file="model2__10.stl"/>
+    <mesh name="R_model2__11" content_type="model/stl" file="model2__11.stl"/>
+    <mesh name="R_model2__12" content_type="model/stl" file="model2__12.stl"/>
+    <mesh name="R_model2__13" content_type="model/stl" file="model2__13.stl"/>
+    <mesh name="R_model2__14" content_type="model/stl" file="model2__14.stl"/>
+    <mesh name="R_model2__15" content_type="model/stl" file="model2__15.stl"/>
+    <mesh name="R_model2__16" content_type="model/stl" file="model2__16.stl"/>
+    <mesh name="R_model2__17" content_type="model/stl" file="model2__17.stl"/>
+  </asset>
+
   <worldbody>
-    <light name="key" pos="0.3 -0.5 1.4" dir="-0.25 0.35 -1" directional="true" diffuse="0.68 0.66 0.62" castshadow="true"/>
-    <light name="fill" pos="-0.4 0.5 1.2" dir="0.3 -0.35 -1" directional="true" diffuse="0.30 0.32 0.36" castshadow="false"/>
-    <geom name="table" type="box" size="0.48 0.54 0.02" pos="0.04 0 -0.02" material="table_mat"/>
-    <camera name="persp_cam" pos="0.58 0.0 0.50" xyaxes="0 1 0 -0.58 0 0.814" fovy="54"/>
-    <camera name="top_cam" pos="0.06 0 0.78" xyaxes="0 -1 0 1 0 0" fovy="52"/>
-
-    <!-- LEFT 6-DoF i2rt YAM Arm -->
-    <body name="L_base" pos="0.02 0.27 0.0" quat="0.7071 0 0 -0.7071">
-      <geom type="cylinder" size="0.045 0.032" pos="0 0 0.032" material="yam_black"/>
-      <body name="L_j1" pos="0 0 0.064">
-        <joint name="L_waist" axis="0 0 1" range="-2.8 2.8"/>
-        <geom type="cylinder" size="0.038 0.028" pos="0 0 0.028" material="yam_black"/>
-        <body name="L_j2" pos="0 0 0.056">
-          <joint name="L_shoulder" axis="0 1 0" range="-2.4 2.4"/>
-          <geom type="cylinder" size="0.032 0.032" quat="0.7071 0.7071 0 0" material="yam_black"/>
-          <geom type="box" size="0.024 0.026 0.135" pos="0 0 0.135" material="yam_white"/>
-          <body name="L_j3" pos="0 0 0.265">
-            <joint name="L_elbow" axis="0 1 0" range="-2.6 2.6"/>
-            <geom type="cylinder" size="0.028 0.028" quat="0.7071 0.7071 0 0" material="yam_black"/>
-            <geom type="box" size="0.020 0.022 0.120" pos="0.115 0 0" quat="0.7071 0 0.7071 0" material="yam_white"/>
-            <body name="L_j4" pos="0.230 0 0">
-              <joint name="L_wrist_pitch" axis="0 1 0" range="-2.6 2.6"/>
-              <geom type="cylinder" size="0.022 0.022" quat="0.7071 0.7071 0 0" material="yam_black"/>
-              <geom type="box" size="0.017 0.017 0.018" pos="0.024 0 0" quat="0.7071 0 0.7071 0" material="yam_black"/>
-              <body name="L_j5" pos="0.048 0 0">
-                <joint name="L_wrist_roll" axis="1 0 0" range="-3.1 3.1"/>
-                <geom type="box" size="0.022 0.032 0.016" pos="0.018 0 0" material="yam_black"/>
-                <camera name="left_wrist_cam" pos="0.022 0 0.034" xyaxes="0 -1 0 -0.25 0 0.968" fovy="62"/>
-                <site name="left_tcp" pos="0.072 0 0" size="0.005"/>
-                <body name="L_f1" pos="0.038 0.020 0">
-                  <joint name="L_gripper" type="slide" axis="0 1 0" range="-0.018 0.022"/>
-                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
-                </body>
-                <body name="L_f2" pos="0.038 -0.020 0">
-                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
+    <geom name="floor" size="0 0 0.05" pos="0 0 -0.75" type="plane" material="floor_mat"/>
+    <geom name="table" size="0.46 0.56 0.02" pos="0.14 0 -0.02" type="box" condim="6" friction="1 0.03 0.005" material="table_mat"/>
+    <camera name="persp_cam" pos="0.72 0 0.56" xyaxes="0 1 0 -0.518 0 0.855" fovy="54"/>
+    <camera name="top_cam" quat="0.707107 0 0 -0.707107" pos="0.14 0 0.8" fovy="52"/>
+    <light name="key" pos="0.1 -0.5 1.5" dir="-0.0471405 0.329983 -0.942809" diffuse="0.72 0.7 0.66" type="directional"/>
+    <light name="fill" castshadow="false" pos="-0.4 0.5 1.3" dir="0.232873 -0.279448 -0.931493" diffuse="0.32 0.34 0.38" type="directional"/>
+    <frame name="L_mount" pos="-0.16 0.24 0">
+      <body name="L_arm" childclass="L_yam">
+        <geom class="L_visual" pos="0 0 -0.0006" quat="0.707107 0 0 0.707107" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2"/>
+        <geom class="L_collision" size="0.033 0.01" pos="0 0 0.026" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+        <body name="L_link_1" pos="0 0 0.0631" quat="0.707107 0 0 0.707107">
+          <inertial pos="-0.00192861 -0.00795735 0.0208176" quat="0.297851 0.642634 0.360045 0.607185" mass="0.12415" diaginertia="0.000180751 0.000145532 5.89179e-05"/>
+          <joint name="L_joint1" class="L_dm4340" range="-2.61799 3.05433"/>
+          <geom class="L_visual" pos="5.26159e-07 2.34355e-07 -0.0632" quat="1 0 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__2"/>
+          <body name="L_link_2" pos="2.5e-05 -0.02 0.0409" quat="0.5 0.5 0.5 0.5" gravcomp="1">
+            <inertial pos="0.132008 2.10599e-06 0.000293073" quat="0.5 0.5 0.5 0.5" mass="1.24434" diaginertia="0.0121902 0.0121318 0.000683304"/>
+            <joint name="L_joint2" class="L_dm4340" range="0 3.66519"/>
+            <geom class="L_visual" pos="0.0199992 -0.1041 -2.44738e-05" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__3"/>
+            <geom class="L_visual" pos="0.0199992 -0.1041 -2.44738e-05" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__4"/>
+            <geom class="L_visual" pos="0.0199992 -0.1041 -2.44738e-05" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_white" mesh="L_model2__5"/>
+            <geom class="L_collision" size="0.032 0.11" pos="0.13 0 0" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+            <geom class="L_collision" size="0.033 0.02" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+            <geom class="L_collision" size="0.033 0.025" pos="0.265 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+            <body name="L_link_3" pos="0.264 0 0" quat="0 1 0 0" gravcomp="1">
+              <inertial pos="-0.121816 -0.054846 -0.000111108" quat="0.5 0.5 0.5 0.5" mass="0.853698" diaginertia="0.00699732 0.00696112 0.000788244"/>
+              <joint name="L_joint3" class="L_dm4340" range="0 3.66519"/>
+              <geom class="L_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__6"/>
+              <geom class="L_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__7"/>
+              <geom class="L_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_white" mesh="L_model2__8"/>
+              <geom class="L_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__9"/>
+              <geom class="L_collision" size="0.034 0.12" pos="-0.14 -0.06 0" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+              <geom class="L_collision" size="0.034 0.015" pos="-0.24 -0.06 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+              <body name="L_link_4" pos="-0.245 -0.06 0" gravcomp="1">
+                <inertial pos="-0.0769778 -0.0527104 0.000154878" quat="0.66661 0.66661 -0.235862 -0.235862" mass="0.463511" diaginertia="0.000791532 0.000744733 0.000282116"/>
+                <joint name="L_joint4" class="L_dm4310" range="-1.5708 1.5708"/>
+                <geom class="L_visual" pos="0.00100023 0.164101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__10"/>
+                <geom class="L_collision" size="0.03 0.015" pos="-0.073 -0.06 0" quat="0.707107 0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                <body name="L_link_5" pos="-0.074 -0.0395 2.5e-05" quat="0.5 -0.5 0.5 0.5" gravcomp="1">
+                  <inertial pos="3.64861e-05 0.00025665 0.0353526" mass="0.350962" diaginertia="0.000197802 0.0001775 0.000147402"/>
+                  <joint name="L_joint5" class="L_dm4310" range="-1.5708 1.5708"/>
+                  <geom class="L_visual" pos="0 -0.0749971 0.203601" quat="1.32679e-06 1 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__11"/>
+                  <geom class="L_collision" size="0.03 0.015" pos="0 0.025 0.0395" quat="0.707107 0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                  <body name="L_link_6" pos="0 0.0353 0.0395" quat="0.707107 -0.707107 0 0" gravcomp="1">
+                    <inertial pos="-0.000217767 7.37059e-05 0.0270545" quat="0.707107 0.707107 0 0" mass="0.367476" diaginertia="0.000265958 0.000242686 0.000227409"/>
+                    <joint name="L_joint6" class="L_dm4310" range="-2.0944 2.0944"/>
+                    <geom class="L_visual" pos="0 -0.164101 -0.110597" quat="0.707107 -0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__12"/>
+                    <geom class="L_visual" pos="0 -0.164101 -0.110597" quat="0.707107 -0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__13"/>
+                    <geom class="L_collision" size="0.01 0.035" pos="0 0.039 0.052" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                    <geom class="L_collision" size="0.03 0.005" pos="0 0 0.03" quat="0.707107 0 0 0.707107" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                    <geom class="L_collision" size="0.01 0.035" pos="0 -0.039 0.052" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                    <site name="L_tcp_site" quat="0.707107 0 0 -0.707107" group="4" rgba="1 0 0 1"/>
+                    <site name="L_grasp_site" pos="0 0 0.1347" quat="0.707107 0 0 -0.707107" group="4" rgba="0 1 0 1"/>
+                    <site name="left_tcp" pos="0 0 0.1347" group="4"/>
+                    <camera name="left_wrist_cam" pos="0 -0.056 0.068" xyaxes="-1 0 0 0 0.809 -0.588" fovy="62"/>
+                    <body name="L_link_left_finger" pos="-0.037 0.0392 0.0605" quat="0.707107 0 0.707107 0" gravcomp="1">
+                      <inertial pos="-0.0192995 -0.0365902 0.039774" quat="0.757517 0.569023 -0.31997 0" mass="0.118" diaginertia="0.000159084 0.000154909 4.63655e-05"/>
+                      <joint name="L_left_finger" class="L_finger" range="-0.00205 0.037524"/>
+                      <geom class="L_visual" pos="0.171097 -0.203301 0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__14"/>
+                      <geom class="L_visual" pos="0.171097 -0.203301 0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__15"/>
+                      <body name="L_lf_rot" pos="0 -0.0392 0.037" quat="0.5 -0.5 -0.5 0.5" gravcomp="1">
+                        <geom class="L_collision" size="0.01 0.03" pos="0 -0.02 0.012" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <geom class="L_collision" size="0.01 0.02" pos="-0.02 -0.01 0.032" quat="0.371391 0 0.928477 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <body name="L_lf_down" pos="-0.044 0 0" gravcomp="1">
+                          <geom class="L_collision" size="0.01 0.01" pos="0 -0.02 0.012" quat="0.995037 -0.0995037 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.003 0.022" pos="0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.003 0.022" pos="-0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.006 0.002 0.04" pos="0 -0.0024 0.046" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.006 0.002 0.039" pos="0.027 -0.0024 0.053" quat="0.371391 0 0.928477 0" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_sphere_collision" pos="0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="-0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="-0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="-0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                        </body>
+                      </body>
+                    </body>
+                    <body name="L_link_right_finger" pos="0.037 -0.0392 0.0605" quat="0.707107 0 0.707107 0" gravcomp="1">
+                      <inertial pos="-0.0192995 0.0365902 -0.039774" quat="-0.757517 0.569023 -0.31997 0" mass="0.118" diaginertia="0.000159084 0.000154909 4.63655e-05"/>
+                      <joint name="L_right_finger" class="L_finger" range="-0.037524 0.00205"/>
+                      <geom class="L_visual" pos="0.171097 -0.124901 -0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__16"/>
+                      <geom class="L_visual" pos="0.171097 -0.124901 -0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="L_black" mesh="L_model2__17"/>
+                      <body name="L_rf_rot" pos="0 0.0392 -0.037" quat="0.5 0.5 -0.5 -0.5" gravcomp="1">
+                        <geom class="L_collision" size="0.01 0.03" pos="0 -0.02 0.012" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <geom class="L_collision" size="0.01 0.02" pos="0.02 -0.01 0.032" quat="0.371391 0 -0.928477 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <body name="L_rf_down" pos="0.044 0 0" gravcomp="1">
+                          <geom class="L_collision" size="0.01 0.01" pos="0 -0.02 0.012" quat="0.995037 -0.0995037 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.003 0.022" pos="0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.003 0.022" pos="-0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.006 0.002 0.04" pos="0 -0.0024 0.046" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_collision" size="0.006 0.002 0.039" pos="-0.027 -0.0024 0.053" quat="0.371391 0 -0.928477 0" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="L_sphere_collision" pos="0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="-0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="-0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="L_sphere_collision" pos="-0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
                 </body>
               </body>
             </body>
           </body>
         </body>
       </body>
-    </body>
-
-    <!-- RIGHT 6-DoF i2rt YAM Arm -->
-    <body name="R_base" pos="0.02 -0.27 0.0" quat="0.7071 0 0 0.7071">
-      <geom type="cylinder" size="0.045 0.032" pos="0 0 0.032" material="yam_black"/>
-      <body name="R_j1" pos="0 0 0.064">
-        <joint name="R_waist" axis="0 0 1" range="-2.8 2.8"/>
-        <geom type="cylinder" size="0.038 0.028" pos="0 0 0.028" material="yam_black"/>
-        <body name="R_j2" pos="0 0 0.056">
-          <joint name="R_shoulder" axis="0 1 0" range="-2.4 2.4"/>
-          <geom type="cylinder" size="0.032 0.032" quat="0.7071 0.7071 0 0" material="yam_black"/>
-          <geom type="box" size="0.024 0.026 0.135" pos="0 0 0.135" material="yam_white"/>
-          <body name="R_j3" pos="0 0 0.265">
-            <joint name="R_elbow" axis="0 1 0" range="-2.6 2.6"/>
-            <geom type="cylinder" size="0.028 0.028" quat="0.7071 0.7071 0 0" material="yam_black"/>
-            <geom type="box" size="0.020 0.022 0.120" pos="0.115 0 0" quat="0.7071 0 0.7071 0" material="yam_white"/>
-            <body name="R_j4" pos="0.230 0 0">
-              <joint name="R_wrist_pitch" axis="0 1 0" range="-2.6 2.6"/>
-              <geom type="cylinder" size="0.022 0.022" quat="0.7071 0.7071 0 0" material="yam_black"/>
-              <geom type="box" size="0.017 0.017 0.018" pos="0.024 0 0" quat="0.7071 0 0.7071 0" material="yam_black"/>
-              <body name="R_j5" pos="0.048 0 0">
-                <joint name="R_wrist_roll" axis="1 0 0" range="-3.1 3.1"/>
-                <geom type="box" size="0.022 0.032 0.016" pos="0.018 0 0" material="yam_black"/>
-                <camera name="right_wrist_cam" pos="0.022 0 0.034" xyaxes="0 -1 0 -0.25 0 0.968" fovy="62"/>
-                <site name="right_tcp" pos="0.072 0 0" size="0.005"/>
-                <body name="R_f1" pos="0.038 0.020 0">
-                  <joint name="R_gripper" type="slide" axis="0 1 0" range="-0.018 0.022"/>
-                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
-                </body>
-                <body name="R_f2" pos="0.038 -0.020 0">
-                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
+    </frame>
+    <frame name="R_mount" pos="-0.16 -0.24 0">
+      <body name="R_arm" childclass="R_yam">
+        <geom class="R_visual" pos="0 0 -0.0006" quat="0.707107 0 0 0.707107" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2"/>
+        <geom class="R_collision" size="0.033 0.01" pos="0 0 0.026" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+        <body name="R_link_1" pos="0 0 0.0631" quat="0.707107 0 0 0.707107">
+          <inertial pos="-0.00192861 -0.00795735 0.0208176" quat="0.297851 0.642634 0.360045 0.607185" mass="0.12415" diaginertia="0.000180751 0.000145532 5.89179e-05"/>
+          <joint name="R_joint1" class="R_dm4340" range="-2.61799 3.05433"/>
+          <geom class="R_visual" pos="5.26159e-07 2.34355e-07 -0.0632" quat="1 0 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__2"/>
+          <body name="R_link_2" pos="2.5e-05 -0.02 0.0409" quat="0.5 0.5 0.5 0.5" gravcomp="1">
+            <inertial pos="0.132008 2.10599e-06 0.000293073" quat="0.5 0.5 0.5 0.5" mass="1.24434" diaginertia="0.0121902 0.0121318 0.000683304"/>
+            <joint name="R_joint2" class="R_dm4340" range="0 3.66519"/>
+            <geom class="R_visual" pos="0.0199992 -0.1041 -2.44738e-05" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__3"/>
+            <geom class="R_visual" pos="0.0199992 -0.1041 -2.44738e-05" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__4"/>
+            <geom class="R_visual" pos="0.0199992 -0.1041 -2.44738e-05" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_white" mesh="R_model2__5"/>
+            <geom class="R_collision" size="0.032 0.11" pos="0.13 0 0" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+            <geom class="R_collision" size="0.033 0.02" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+            <geom class="R_collision" size="0.033 0.025" pos="0.265 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+            <body name="R_link_3" pos="0.264 0 0" quat="0 1 0 0" gravcomp="1">
+              <inertial pos="-0.121816 -0.054846 -0.000111108" quat="0.5 0.5 0.5 0.5" mass="0.853698" diaginertia="0.00699732 0.00696112 0.000788244"/>
+              <joint name="R_joint3" class="R_dm4340" range="0 3.66519"/>
+              <geom class="R_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__6"/>
+              <geom class="R_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__7"/>
+              <geom class="R_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_white" mesh="R_model2__8"/>
+              <geom class="R_visual" pos="-0.244001 0.104101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__9"/>
+              <geom class="R_collision" size="0.034 0.12" pos="-0.14 -0.06 0" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+              <geom class="R_collision" size="0.034 0.015" pos="-0.24 -0.06 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+              <body name="R_link_4" pos="-0.245 -0.06 0" gravcomp="1">
+                <inertial pos="-0.0769778 -0.0527104 0.000154878" quat="0.66661 0.66661 -0.235862 -0.235862" mass="0.463511" diaginertia="0.000791532 0.000744733 0.000282116"/>
+                <joint name="R_joint4" class="R_dm4310" range="-1.5708 1.5708"/>
+                <geom class="R_visual" pos="0.00100023 0.164101 2.44738e-05" quat="0.5 0.5 0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__10"/>
+                <geom class="R_collision" size="0.03 0.015" pos="-0.073 -0.06 0" quat="0.707107 0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                <body name="R_link_5" pos="-0.074 -0.0395 2.5e-05" quat="0.5 -0.5 0.5 0.5" gravcomp="1">
+                  <inertial pos="3.64861e-05 0.00025665 0.0353526" mass="0.350962" diaginertia="0.000197802 0.0001775 0.000147402"/>
+                  <joint name="R_joint5" class="R_dm4310" range="-1.5708 1.5708"/>
+                  <geom class="R_visual" pos="0 -0.0749971 0.203601" quat="1.32679e-06 1 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__11"/>
+                  <geom class="R_collision" size="0.03 0.015" pos="0 0.025 0.0395" quat="0.707107 0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                  <body name="R_link_6" pos="0 0.0353 0.0395" quat="0.707107 -0.707107 0 0" gravcomp="1">
+                    <inertial pos="-0.000217767 7.37059e-05 0.0270545" quat="0.707107 0.707107 0 0" mass="0.367476" diaginertia="0.000265958 0.000242686 0.000227409"/>
+                    <joint name="R_joint6" class="R_dm4310" range="-2.0944 2.0944"/>
+                    <geom class="R_visual" pos="0 -0.164101 -0.110597" quat="0.707107 -0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__12"/>
+                    <geom class="R_visual" pos="0 -0.164101 -0.110597" quat="0.707107 -0.707107 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__13"/>
+                    <geom class="R_collision" size="0.01 0.035" pos="0 0.039 0.052" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                    <geom class="R_collision" size="0.03 0.005" pos="0 0 0.03" quat="0.707107 0 0 0.707107" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                    <geom class="R_collision" size="0.01 0.035" pos="0 -0.039 0.052" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                    <site name="R_tcp_site" quat="0.707107 0 0 -0.707107" group="4" rgba="1 0 0 1"/>
+                    <site name="R_grasp_site" pos="0 0 0.1347" quat="0.707107 0 0 -0.707107" group="4" rgba="0 1 0 1"/>
+                    <site name="right_tcp" pos="0 0 0.1347" group="4"/>
+                    <camera name="right_wrist_cam" pos="0 -0.056 0.068" xyaxes="-1 0 0 0 0.809 -0.588" fovy="62"/>
+                    <body name="R_link_left_finger" pos="-0.037 0.0392 0.0605" quat="0.707107 0 0.707107 0" gravcomp="1">
+                      <inertial pos="-0.0192995 -0.0365902 0.039774" quat="0.757517 0.569023 -0.31997 0" mass="0.118" diaginertia="0.000159084 0.000154909 4.63655e-05"/>
+                      <joint name="R_left_finger" class="R_finger" range="-0.00205 0.037524"/>
+                      <geom class="R_visual" pos="0.171097 -0.203301 0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__14"/>
+                      <geom class="R_visual" pos="0.171097 -0.203301 0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__15"/>
+                      <body name="R_lf_rot" pos="0 -0.0392 0.037" quat="0.5 -0.5 -0.5 0.5" gravcomp="1">
+                        <geom class="R_collision" size="0.01 0.03" pos="0 -0.02 0.012" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <geom class="R_collision" size="0.01 0.02" pos="-0.02 -0.01 0.032" quat="0.371391 0 0.928477 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <body name="R_lf_down" pos="-0.044 0 0" gravcomp="1">
+                          <geom class="R_collision" size="0.01 0.01" pos="0 -0.02 0.012" quat="0.995037 -0.0995037 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.003 0.022" pos="0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.003 0.022" pos="-0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.006 0.002 0.04" pos="0 -0.0024 0.046" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.006 0.002 0.039" pos="0.027 -0.0024 0.053" quat="0.371391 0 0.928477 0" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_sphere_collision" pos="0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="-0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="-0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="-0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                        </body>
+                      </body>
+                    </body>
+                    <body name="R_link_right_finger" pos="0.037 -0.0392 0.0605" quat="0.707107 0 0.707107 0" gravcomp="1">
+                      <inertial pos="-0.0192995 0.0365902 -0.039774" quat="-0.757517 0.569023 -0.31997 0" mass="0.118" diaginertia="0.000159084 0.000154909 4.63655e-05"/>
+                      <joint name="R_right_finger" class="R_finger" range="-0.037524 0.00205"/>
+                      <geom class="R_visual" pos="0.171097 -0.124901 -0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__16"/>
+                      <geom class="R_visual" pos="0.171097 -0.124901 -0.037" quat="0.5 -0.5 -0.5 -0.5" condim="6" friction="2.2 0.06 0.01" solref="0.004" material="R_black" mesh="R_model2__17"/>
+                      <body name="R_rf_rot" pos="0 0.0392 -0.037" quat="0.5 0.5 -0.5 -0.5" gravcomp="1">
+                        <geom class="R_collision" size="0.01 0.03" pos="0 -0.02 0.012" quat="0.707107 0 0.707107 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <geom class="R_collision" size="0.01 0.02" pos="0.02 -0.01 0.032" quat="0.371391 0 -0.928477 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                        <body name="R_rf_down" pos="0.044 0 0" gravcomp="1">
+                          <geom class="R_collision" size="0.01 0.01" pos="0 -0.02 0.012" quat="0.995037 -0.0995037 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.003 0.022" pos="0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.003 0.022" pos="-0.005 -0.014 0.04" quat="0.980581 -0.196116 0 0" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.006 0.002 0.04" pos="0 -0.0024 0.046" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_collision" size="0.006 0.002 0.039" pos="-0.027 -0.0024 0.053" quat="0.371391 0 -0.928477 0" type="box" condim="6" friction="2.2 0.06 0.01" solref="0.004" rgba="0.381493 0.492734 0.780446 1"/>
+                          <geom class="R_sphere_collision" pos="0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="-0.003 -0.0004 0.078" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="-0.003 -0.0004 0.07" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                          <geom class="R_sphere_collision" pos="-0.003 -0.0004 0.06" condim="6" friction="2.2 0.06 0.01" solref="0.004"/>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
                 </body>
               </body>
             </body>
           </body>
         </body>
       </body>
+    </frame>
+    <body name="pack_box" pos="0.2 0 0">
+      <geom size="0.095 0.075 0.003" pos="0 0 0.003" type="box" material="cardboard"/>
+      <geom size="0.004 0.075 0.03" pos="0.091 0 0.03" type="box" material="cardboard"/>
+      <geom size="0.004 0.075 0.03" pos="-0.091 0 0.03" type="box" material="cardboard"/>
+      <geom size="0.095 0.004 0.03" pos="0 0.071 0.03" type="box" material="cardboard"/>
+      <geom size="0.095 0.004 0.03" pos="0 -0.071 0.03" type="box" material="cardboard"/>
     </body>
-
-    <!-- Task A: Packing Objects -->
-    <body name="pack_box" pos="0.09 0.02 0">
-      <geom size="0.095 0.072 0.003" pos="0 0 0.003" type="box" material="cardboard"/>
-      <geom size="0.004 0.072 0.032" pos="0.091 0 0.032" type="box" material="cardboard"/>
-      <geom size="0.004 0.072 0.032" pos="-0.091 0 0.032" type="box" material="cardboard"/>
-      <geom size="0.095 0.004 0.032" pos="0 0.068 0.032" type="box" material="cardboard"/>
-      <geom size="0.095 0.004 0.032" pos="0 -0.068 0.032" type="box" material="cardboard"/>
+    <body name="pack_a" pos="0.245 0 0.024">
+      <joint name="pack_a_jnt" type="free"/>
+      <geom size="0.022 0.018 0.018" type="box" condim="6" friction="1.5 0.04 0.005" mass="0.022" material="pastel_blue"/>
     </body>
-    <body name="pack_a" pos="0.08 0.01 0.024"><freejoint/><geom type="box" size="0.024 0.020 0.018" material="pastel_blue"/></body>
-    <body name="pack_b" pos="-0.04 0.08 0.022"><freejoint/><geom type="box" size="0.022 0.022 0.022" material="pastel_mint"/></body>
-    <body name="pack_c" pos="-0.06 -0.09 0.020"><freejoint/><geom type="box" size="0.024 0.018 0.018" material="pastel_coral"/></body>
-
-    <!-- Task B: Shape Sorting Objects -->
-    <body name="sort_board" pos="0.11 0.0 0">
-      <geom type="box" size="0.095 0.11 0.012" pos="0 0 0.012" material="board_white"/>
-      <geom type="box" size="0.026 0.026 0.001" pos="-0.042 0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
-      <geom type="box" size="0.026 0.026 0.001" pos="0.042 0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
-      <geom type="box" size="0.026 0.026 0.001" pos="-0.042 -0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
-      <geom type="box" size="0.026 0.026 0.001" pos="0.042 -0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
+    <body name="pack_b" pos="0.1 0.14 0.022">
+      <joint name="pack_b_jnt" type="free"/>
+      <geom size="0.022 0.022 0.022" type="box" condim="6" friction="1.5 0.04 0.005" mass="0.022" material="pastel_mint"/>
     </body>
-    <body name="shape_coral" pos="-0.07 0.07 0.014"><freejoint/>
-      <geom type="box" size="0.024 0.009 0.013" pos="0 0 0" material="pastel_coral"/>
-      <geom type="box" size="0.009 0.020 0.013" pos="-0.015 0.011 0" material="pastel_coral"/>
+    <body name="pack_c" pos="0.1 -0.14 0.02">
+      <joint name="pack_c_jnt" type="free"/>
+      <geom size="0.022 0.018 0.018" type="box" condim="6" friction="1.5 0.04 0.005" mass="0.022" material="pastel_coral"/>
     </body>
-    <body name="shape_blue" pos="-0.09 0.0 0.014"><freejoint/>
-      <geom type="box" size="0.024 0.009 0.013" pos="0 0 0" material="pastel_blue"/>
-      <geom type="box" size="0.009 0.018 0.013" pos="0 0.012 0" material="pastel_blue"/>
+    <body name="sort_board" pos="0.2 0 0">
+      <geom size="0.095 0.11 0.012" pos="0 0 0.012" type="box" material="board_white"/>
+      <geom size="0.026 0.026 0.001" pos="-0.042 0.048 0.0245" type="box" contype="0" conaffinity="0" material="tray_dark"/>
+      <geom size="0.026 0.026 0.001" pos="0.042 0.048 0.0245" type="box" contype="0" conaffinity="0" material="tray_dark"/>
+      <geom size="0.026 0.026 0.001" pos="-0.042 -0.048 0.0245" type="box" contype="0" conaffinity="0" material="tray_dark"/>
+      <geom size="0.026 0.026 0.001" pos="0.042 -0.048 0.0245" type="box" contype="0" conaffinity="0" material="tray_dark"/>
     </body>
-    <body name="shape_gold" pos="-0.06 -0.07 0.014"><freejoint/>
-      <geom type="box" size="0.018 0.018 0.013" material="pastel_gold"/>
+    <body name="shape_coral" pos="0.06 0.09 0.014">
+      <joint name="shape_coral_jnt" type="free"/>
+      <geom size="0.024 0.009 0.013" type="box" mass="0.02" material="pastel_coral"/>
+      <geom size="0.009 0.02 0.013" pos="-0.015 0.011 0" type="box" mass="0.02" material="pastel_coral"/>
     </body>
-    <body name="shape_mint" pos="0.152 -0.048 0.037"><freejoint/>
-      <geom type="box" size="0.018 0.018 0.013" material="pastel_mint"/>
+    <body name="shape_blue" pos="0.04 0 0.014">
+      <joint name="shape_blue_jnt" type="free"/>
+      <geom size="0.024 0.009 0.013" type="box" mass="0.02" material="pastel_blue"/>
+      <geom size="0.009 0.018 0.013" pos="0 0.012 0" type="box" mass="0.02" material="pastel_blue"/>
+    </body>
+    <body name="shape_gold" pos="0.06 -0.09 0.014">
+      <joint name="shape_gold_jnt" type="free"/>
+      <geom size="0.018 0.018 0.013" type="box" mass="0.02" material="pastel_gold"/>
+    </body>
+    <body name="shape_mint" pos="0.242 -0.048 0.037">
+      <joint name="shape_mint_jnt" type="free"/>
+      <geom size="0.018 0.018 0.013" type="box" mass="0.02" material="pastel_mint"/>
     </body>
   </worldbody>
+
+  <equality>
+    <joint joint1="L_left_finger" joint2="L_right_finger" polycoef="0 -1 0 0 0"/>
+    <joint joint1="R_left_finger" joint2="R_right_finger" polycoef="0 -1 0 0 0"/>
+  </equality>
+
   <actuator>
-    <position name="L_waist" joint="L_waist" ctrlrange="-2.8 2.8"/>
-    <position name="L_shoulder" joint="L_shoulder" ctrlrange="-2.4 2.4"/>
-    <position name="L_elbow" joint="L_elbow" ctrlrange="-2.6 2.6"/>
-    <position name="L_wrist_pitch" joint="L_wrist_pitch" ctrlrange="-2.6 2.6"/>
-    <position name="L_wrist_roll" joint="L_wrist_roll" ctrlrange="-3.1 3.1"/>
-    <position name="L_gripper" joint="L_gripper" ctrlrange="-0.018 0.022"/>
-    <position name="R_waist" joint="R_waist" ctrlrange="-2.8 2.8"/>
-    <position name="R_shoulder" joint="R_shoulder" ctrlrange="-2.4 2.4"/>
-    <position name="R_elbow" joint="R_elbow" ctrlrange="-2.6 2.6"/>
-    <position name="R_wrist_pitch" joint="R_wrist_pitch" ctrlrange="-2.6 2.6"/>
-    <position name="R_wrist_roll" joint="R_wrist_roll" ctrlrange="-3.1 3.1"/>
-    <position name="R_gripper" joint="R_gripper" ctrlrange="-0.018 0.022"/>
+    <general name="L_joint1" class="L_dm4340" joint="L_joint1" ctrlrange="-2.61799 3.05433"/>
+    <general name="L_joint2" class="L_dm4340" joint="L_joint2" ctrlrange="0 3.66519"/>
+    <general name="L_joint3" class="L_dm4340" joint="L_joint3" ctrlrange="0 3.66519"/>
+    <general name="L_joint4" class="L_dm4310" joint="L_joint4" ctrlrange="-1.5708 1.5708" gainprm="20" biasprm="0 -20 -0.5"/>
+    <general name="L_joint5" class="L_dm4310" joint="L_joint5" ctrlrange="-1.5708 1.5708"/>
+    <general name="L_joint6" class="L_dm4310" joint="L_joint6" ctrlrange="-2.0944 2.0944"/>
+    <general name="L_gripper" class="L_finger" joint="L_left_finger"/>
+    <general name="R_joint1" class="R_dm4340" joint="R_joint1" ctrlrange="-2.61799 3.05433"/>
+    <general name="R_joint2" class="R_dm4340" joint="R_joint2" ctrlrange="0 3.66519"/>
+    <general name="R_joint3" class="R_dm4340" joint="R_joint3" ctrlrange="0 3.66519"/>
+    <general name="R_joint4" class="R_dm4310" joint="R_joint4" ctrlrange="-1.5708 1.5708" gainprm="20" biasprm="0 -20 -0.5"/>
+    <general name="R_joint5" class="R_dm4310" joint="R_joint5" ctrlrange="-1.5708 1.5708"/>
+    <general name="R_joint6" class="R_dm4310" joint="R_joint6" ctrlrange="-2.0944 2.0944"/>
+    <general name="R_gripper" class="R_finger" joint="R_left_finger"/>
   </actuator>
 </mujoco>

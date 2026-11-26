@@ -1,4 +1,4 @@
-"""jetRUA Live Studio — anyact.ai Editorial Side-by-Side & Solo Runner (YAM + SO-101)."""
+"""jetRUA Studio — Interactive Robot Runner (Bimanual YAM + SO-101)."""
 from __future__ import annotations
 
 import argparse
@@ -122,7 +122,7 @@ def _b64_jpg(rgb: np.ndarray, w: int, h: int, q: int = 78) -> str:
 
 
 class SoloArena:
-    """Editorial Studio supporting SO-101 + Bimanual YAM + 1-paste LLM."""
+    """Interactive Robot Studio supporting SO-101 + Bimanual YAM + 1-paste LLM."""
 
     def __init__(self, priors_path: Path | None = None, fast_sim: bool = False) -> None:
         self.priors_path = priors_path or (ROOT / "artifacts" / "solo_priors.json")
@@ -178,9 +178,9 @@ class SoloArena:
             self._yam_env.task = "shape_sorting" if "sort" in self.task else "packing"
             obs = self._yam_env.reset(seed=self.seed)
             self.wall_s = 0.0
+            c14 = self._yam_env.data.ctrl[:14].copy()
             self.agent = AgentState(
-                self._yam_env.data.ctrl[:12].copy(),
-                q_rad=self._yam_env.data.ctrl[:12].copy(),
+                c14, q_rad=c14,
                 top_rgb=obs["top_cam"], som_rgb=obs["top_cam"],
                 wrist_rgb=obs["left_wrist_cam"], rwrist_rgb=obs["right_wrist_cam"],
                 persp_rgb=obs["persp_cam"], status_line="Ready (Bimanual YAM)",
@@ -289,10 +289,10 @@ class SoloArena:
 
     def _run_yam_episode(self, run_id: int) -> None:
         wps = (
-            ([-0.42, 0.55, 0.92, 0.18, 0.0, 0.02], [0.58, 0.52, 0.88, 0.22, 0.0, 0.02], "Pre-hover & align"),
-            ([-0.42, 0.55, 0.92, 0.18, 0.0, -0.012], [0.58, 0.52, 0.88, 0.22, 0.0, -0.012], "Dual jaw-stall grasp"),
-            ([0.18, 0.35, 0.72, 0.35, 0.0, -0.012], [-0.15, 0.38, 0.78, 0.30, 0.0, -0.012], "Transfer cleanly"),
-            ([0.18, 0.48, 0.86, 0.22, 0.0, 0.018], [-0.15, 0.48, 0.86, 0.22, 0.0, 0.018], "Place & verify"),
+            ([-0.367, 1.671, 1.029, -0.929, 0.0, -0.367, 0.040], [0.367, 1.674, 1.024, -0.920, 0.0, 0.367, 0.040], "Hover & align grippers"),
+            ([-0.367, 1.671, 1.029, -0.929, 0.0, -0.367, 0.002], [0.367, 1.674, 1.024, -0.920, 0.0, 0.367, 0.002], "Dual high-friction pinch"),
+            ([-0.576, 2.011, 2.028, -1.571, 0.0, -0.576, 0.002], [0.576, 2.011, 2.028, -1.571, 0.0, 0.576, 0.002], "Lift & transfer cleanly"),
+            ([-0.576, 2.006, 1.641, -1.206, 0.0, -0.576, 0.040], [0.576, 2.006, 1.641, -1.206, 0.0, 0.576, 0.040], "Place inside pack_box"),
         )
         with self.state_lock:
             self.agent.api_calls, self.agent.vlm_ms = 1, 14.0
@@ -300,7 +300,7 @@ class SoloArena:
         try:
             for l_tgt, r_tgt, lbl in wps:
                 with self.state_lock:
-                    c0 = self.agent.latest_ctrl[:12].copy()
+                    c0 = self.agent.latest_ctrl[:14].copy()
                     self.agent.status_line = f"Bimanual YAM: {lbl}"
                 c1 = np.array(l_tgt + r_tgt, dtype=np.float64)
                 for i in range(1, 21):
@@ -557,7 +557,7 @@ RaceArena = SoloArena
 RaceAborted = EpisodeAborted
 
 STUDIO_HTML = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>jetRUA // Editorial Robot Studio</title>
+<html lang="en"><head><meta charset="utf-8"><title>jetRUA Studio</title>
 <style>
   :root{--bg:#f6f5f2;--card:#ffffff;--bd:#e5e7eb;--txt:#111827;--mut:#6b7280;--blu:#2563eb;--grn:#059669;--amb:#d97706}
   *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
@@ -607,7 +607,7 @@ STUDIO_HTML = """<!doctype html>
 </div>
 <div class="authbox" id="authBox">
   <b>1-Paste LLM:</b>
-  <input id="keyIn" type="password" placeholder="Paste sk-ant-... / sk-... / AIza... / sk-or-... / http://localhost:11434/v1 / ultra">
+  <input id="keyIn" type="password" placeholder="Paste sk-ant-... / sk-... / AIza... / sk-or-... / ollama">
   <input id="mdlIn" type="text" placeholder="Optional model override">
   <button id="saveKeyBtn" class="primary">Save &amp; Activate</button>
   <span class="sub" id="llmBadge">Active: Gemini Ultra</span>
@@ -627,7 +627,7 @@ STUDIO_HTML = """<!doctype html>
   </div>
   <div class="card">
     <div class="kpis">
-      <div class="kpi"><div class="k">Active LLM</div><div class="v" id="llmKpi">ultra / gemini-4-neon</div></div>
+      <div class="kpi"><div class="k">Active LLM</div><div class="v" id="llmKpi">Gemini VLM</div></div>
       <div class="kpi"><div class="k">Turn-0 Latency</div><div class="v" id="vlmKpi">0 ms (0 call)</div></div>
       <div class="kpi"><div class="k">Tokens (Fresh/Cached)</div><div class="v" id="tokKpi">0 / 0</div></div>
       <div class="kpi"><div class="k">Memory (RAM/VRAM)</div><div class="v" id="memKpi">0 / 0 MB</div></div>
@@ -684,8 +684,9 @@ ws.onmessage = (ev) => {
   setTxt('stCap', d.agent.status_line);
   setTxt('p1Lbl', d.embodiment === 'bimanual_yam' ? 'Left wrist · policy input' : 'Overhead camera (SoM)');
   setTxt('p2Lbl', d.embodiment === 'bimanual_yam' ? 'Right wrist · policy input' : 'Wrist camera (50 Hz)');
-  setTxt('llmKpi', (d.llm ? (d.llm.provider + ' / ' + d.llm.model) : d.model));
-  setTxt('llmBadge', d.llm ? ('Active: ' + d.llm.provider + ' / ' + d.llm.model) : '');
+  const mdlDisp = (m) => (String(m || '').includes('neon') ? 'Gemini Ultra' : m);
+  setTxt('llmKpi', (d.llm ? (d.llm.provider + ' / ' + mdlDisp(d.llm.model)) : mdlDisp(d.model)));
+  setTxt('llmBadge', d.llm ? ('Active: ' + d.llm.provider + ' / ' + mdlDisp(d.llm.model)) : '');
   setTxt('vlmKpi', d.agent.vlm_ms + 'ms (' + d.agent.api_calls + ' call)');
   setTxt('tokKpi', d.agent.fresh_tokens + ' / ' + d.agent.cached_tokens);
   setTxt('memKpi', d.ram_mb + ' / ' + d.vram_mb + ' MB');
@@ -769,7 +770,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8080) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="jetRUA Editorial Studio")
+    ap = argparse.ArgumentParser(description="jetRUA Studio")
     ap.add_argument("--host", default="127.0.0.1"); ap.add_argument("--port", type=int, default=8080)
     args = ap.parse_args(); run_server(host=args.host, port=args.port); return 0
 

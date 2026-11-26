@@ -46,8 +46,10 @@ def _render_scene_pair(mode: str, l_pose: list[float], r_pose: list[float]) -> t
     else:
         _hide(m, d, ("pack_box", "pack_a", "pack_b", "pack_c"))
     for i, v in enumerate(l_pose + r_pose):
-        d.qpos[m.joint(m.actuator(i).id).qposadr[0]] = v
+        d.qpos[int(m.jnt_qposadr[m.actuator_trnid[i, 0]])] = v
         d.ctrl[i] = v
+    d.qpos[m.joint("L_right_finger").qposadr[0]] = -l_pose[6]
+    d.qpos[m.joint("R_right_finger").qposadr[0]] = -r_pose[6]
     mujoco.mj_forward(m, d)
     rnd = mujoco.Renderer(m, 540, 860)
     rnd.update_scene(d, camera="persp_cam")
@@ -65,13 +67,13 @@ def _render_scene_pair(mode: str, l_pose: list[float], r_pose: list[float]) -> t
 def build_hero() -> Path:
     pack_main, pack_lw, pack_rw = _render_scene_pair(
         "packing",
-        [0.35, 0.42, 0.85, 0.28, 0.0, 0.0],
-        [-0.28, 0.30, 0.65, 0.55, 0.2, 0.015],
+        [-0.367, 1.605, 1.508, -1.474, 0.0, -0.367, 0.040],
+        [0.367, 1.605, 1.508, -1.474, 0.0, 0.367, 0.040],
     )
     sort_main, sort_lw, sort_rw = _render_scene_pair(
         "sorting",
-        [-0.22, 0.25, 0.72, 0.55, -0.3, 0.01],
-        [0.40, 0.48, 0.78, 0.25, 0.1, 0.0],
+        [-0.573, 1.972, 1.960, -1.558, 0.0, -0.573, 0.025],
+        [0.598, 1.550, 1.374, -1.394, 0.0, 0.598, 0.035],
     )
 
     W, H = 1800, 1020
