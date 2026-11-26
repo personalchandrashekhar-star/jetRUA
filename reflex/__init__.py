@@ -24,7 +24,10 @@ def main(argv: list[str] | None = None) -> int:
         r = sub.add_parser(name, help="Launch Solo jetRUA Live Studio (Gemini Ultra / MockNeon)")
         r.add_argument("--host", default="127.0.0.1")
         r.add_argument("--port", type=int, default=8080)
-    args = ap.parse_args(argv)
+    argv_use = list(sys.argv[1:] if argv is None else argv)
+    if not argv_use or argv_use[0].startswith("-"):
+        argv_use = ["run", *argv_use]
+    args = ap.parse_args(argv_use)
     if args.cmd == "bench":
         from tests.test_tier0_bench import run_tier0_80
         print(json.dumps({k: v for k, v in run_tier0_80(args.n).items() if k != "rows"}, indent=2))
