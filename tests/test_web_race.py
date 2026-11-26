@@ -73,4 +73,10 @@ def test_solo_studio_http_and_ws_stream(tmp_path: Path) -> None:
             assert len(msg["frame_b64"]) > 1000
             await ws.close()
 
+            ym = await client.post("/api/control", json={"action": "start", "embodiment": "bimanual_yam", "task": "packing", "live_mode": False})
+            assert ym.status == 200 and (await ym.json())["embodiment"] == "bimanual_yam"
+            assert await asyncio.to_thread(arena.done_event.wait, 10.0)
+            snap = arena.snapshot_json()
+            assert snap["status"] == "finished" and snap["agent"]["success"] is True
+
     asyncio.run(_run())

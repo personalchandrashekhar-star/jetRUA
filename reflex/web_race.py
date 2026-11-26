@@ -180,6 +180,7 @@ class SoloArena:
             self.wall_s = 0.0
             self.agent = AgentState(
                 self._yam_env.data.ctrl[:12].copy(),
+                q_rad=self._yam_env.data.ctrl[:12].copy(),
                 top_rgb=obs["top_cam"], som_rgb=obs["top_cam"],
                 wrist_rgb=obs["left_wrist_cam"], rwrist_rgb=obs["right_wrist_cam"],
                 persp_rgb=obs["persp_cam"], status_line="Ready (Bimanual YAM)",
@@ -242,6 +243,18 @@ class SoloArena:
                         self.cancel_event.set()
                         self.done_event.set()
                     self.tick_cv.notify_all()
+                elif self.status == "running" and not self.done_event.is_set() and self.embodiment == "bimanual_yam" and self.agent.pending_steps > 0:
+                    assert self._yam_env is not None
+                    self._yam_env.step_ctrl(self.agent.latest_ctrl)
+                    self.wall_s += 0.2
+                    self.agent.pending_steps = max(0, self.agent.pending_steps - 1)
+                    self.agent.q_rad = self.agent.latest_ctrl.copy()
+                    self._frame_seq += 1
+                    if not self.fast_sim or self._frame_seq % 2 == 0:
+                        obs = self._yam_env.observe()
+                        self.agent.persp_rgb, self.agent.top_rgb, self.agent.som_rgb = obs["persp_cam"], obs["top_cam"], obs["top_cam"]
+                        self.agent.wrist_rgb, self.agent.rwrist_rgb = obs["left_wrist_cam"], obs["right_wrist_cam"]
+                    self.tick_cv.notify_all()
             if self.fast_sim and self.status == "running":
                 time.sleep(0.0002)
             else:
@@ -275,7 +288,6 @@ class SoloArena:
             return {"top_rgb": self.agent.top_rgb.copy(), "wrist_rgb": self.agent.wrist_rgb.copy(), "q_rad": self.agent.q_rad.copy()}
 
     def _run_yam_episode(self, run_id: int) -> None:
-        assert self._yam_env is not None
         wps = (
             ([-0.42, 0.55, 0.92, 0.18, 0.0, 0.02], [0.58, 0.52, 0.88, 0.22, 0.0, 0.02], "Pre-hover & align"),
             ([-0.42, 0.55, 0.92, 0.18, 0.0, -0.012], [0.58, 0.52, 0.88, 0.22, 0.0, -0.012], "Dual jaw-stall grasp"),
@@ -284,25 +296,28 @@ class SoloArena:
         )
         with self.state_lock:
             self.agent.api_calls, self.agent.vlm_ms = 1, 14.0
-            self.agent.dag_json = json.dumps({"robot": "bimanual_yam", "task": self._yam_env.task, "arms": 2})
-        for l_tgt, r_tgt, lbl in wps:
-            c0 = self._yam_env.data.ctrl[:12].copy()
-            c1 = np.array(l_tgt + r_tgt, dtype=np.float64)
-            for i in range(1, 21):
-                if run_id != self.run_id or self.cancel_event.is_set():
-                    return
-                s = 0.5 - 0.5 * np.cos(np.pi * i / 20)
+            self.agent.dag_json = json.dumps({"robot": "bimanual_yam", "task": self.task, "arms": 2})
+        try:
+            for l_tgt, r_tgt, lbl in wps:
                 with self.state_lock:
-                    self._yam_env.step_ctrl((1 - s) * c0 + s * c1)
-                    obs = self._yam_env.observe()
-                    self.wall_s += 0.2
-                    self.agent.persp_rgb, self.agent.top_rgb, self.agent.som_rgb = obs["persp_cam"], obs["top_cam"], obs["top_cam"]
-                    self.agent.wrist_rgb, self.agent.rwrist_rgb = obs["left_wrist_cam"], obs["right_wrist_cam"]
+                    c0 = self.agent.latest_ctrl[:12].copy()
                     self.agent.status_line = f"Bimanual YAM: {lbl}"
-                time.sleep(0.025)
+                c1 = np.array(l_tgt + r_tgt, dtype=np.float64)
+                for i in range(1, 21):
+                    s = 0.5 - 0.5 * np.cos(np.pi * i / 20)
+                    self._worker_step(run_id, (1 - s) * c0 + s * c1)
+        except EpisodeAborted:
+            return
         with self.state_lock:
+            if run_id != self.run_id or self.cancel_event.is_set():
+                return
             self.agent.success, self.status = True, "finished"
             self.agent.status_line = f"COMPLETED in {self.wall_s:.2f}s (1 VLM call)"
+            self.ep_history.append({
+                "ep": self.episode_num, "task": self.task, "seed": self.seed, "ok": True, "wall_s": round(self.wall_s, 2),
+                "fresh_tokens": 0, "speed": 0.145, "parallax_mode": "dual-arm",
+            })
+            self.ep_history = self.ep_history[-8:]
             self.done_event.set()
 
     def _run_episode(self, proxy: RealtimeEnvProxy | None, run_id: int, task: str, use_live: bool) -> None:
@@ -696,7 +711,10 @@ def create_app(arena: SoloArena) -> web.Application:
 
     async def api_auth(req: web.Request) -> web.Response:
         b = await req.json()
-        return web.json_response(await asyncio.to_thread(arena.auth_paste, b["key_or_url"], b.get("model")))
+        key = b.get("key_or_url") or b.get("paste") or ""
+        if not str(key).strip():
+            return web.json_response({"error": "missing key_or_url"}, status=400)
+        return web.json_response(await asyncio.to_thread(arena.auth_paste, str(key), b.get("model")))
 
     async def api_control(req: web.Request) -> web.Response:
         b = await req.json()
