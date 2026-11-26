@@ -103,6 +103,17 @@ class AgyNeonStream:
             self.close_proc()
         shutil.rmtree(self._cwd, ignore_errors=True)
 
+    def abort_and_rewarm(self) -> None:
+        p = self._proc
+        if p is not None and p.poll() is None:
+            for fn in (lambda: p.kill(), lambda: p.wait(timeout=0.5)):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        self.status = "idle"
+        self.warmup_async()
+
 
 def parse_and_clamp_dag(
     raw: str | dict[str, Any] | list[Any], task_fallback: str = "so101_pick_place", obbs: list[dict[str, Any]] | str | None = None
