@@ -1,0 +1,166 @@
+"""1-paste universal LLM connector & REST router (Anthropic, OpenAI, OpenRouter, Gemini, Ollama, Ultra)."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_PATH = ROOT / ".env"
+
+PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
+    "anthropic": ("claude-sonnet-4-5", "https://api.anthropic.com/v1/messages"),
+    "openrouter": ("google/gemini-2.5-flash", "https://openrouter.ai/api/v1/chat/completions"),
+    "openai": ("gpt-4.1", "https://api.openai.com/v1/chat/completions"),
+    "gemini": ("gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta/models"),
+    "local": ("qwen2.5-vl", "http://localhost:11434/v1/chat/completions"),
+    "ultra": ("gemini-4-neon-low", "agy://stream-json"),
+}
+
+
+def load_dotenv(path: Path = ENV_PATH) -> dict[str, str]:
+    loaded: dict[str, str] = {}
+    if not path.exists():
+        return loaded
+    for line in path.read_text(errors="ignore").splitlines():
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k, v = s.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            os.environ.setdefault(k, v)
+            loaded[k] = v
+    return loaded
+
+
+def detect_provider(paste: str) -> tuple[str, str, str]:
+    """Infer (provider, api_key, base_url) from a single pasted key or URL."""
+    s = paste.strip()
+    low = s.lower()
+    if low in ("ultra", "agy", "gemini-ultra"):
+        return "ultra", "ultra", PROVIDER_DEFAULTS["ultra"][1]
+    if low in ("ollama", "local", "vllm"):
+        return "local", "ollama", PROVIDER_DEFAULTS["local"][1]
+    if s.startswith(("http://", "https://")):
+        url = s.rstrip("/")
+        if not url.endswith("/chat/completions"):
+            url = f"{url}/v1/chat/completions" if not url.endswith("/v1") else f"{url}/chat/completions"
+        return "local", "local", url
+    if s.startswith("sk-ant-"):
+        return "anthropic", s, PROVIDER_DEFAULTS["anthropic"][1]
+    if s.startswith("sk-or-"):
+        return "openrouter", s, PROVIDER_DEFAULTS["openrouter"][1]
+    if s.startswith("AIza"):
+        return "gemini", s, PROVIDER_DEFAULTS["gemini"][1]
+    if s.startswith("sk-"):
+        return "openai", s, PROVIDER_DEFAULTS["openai"][1]
+    return "openai", s, PROVIDER_DEFAULTS["openai"][1]
+
+
+def connect(paste: str, model: str | None = None, env_path: Path = ENV_PATH) -> dict[str, Any]:
+    """Configure any LLM from ONE pasted key/URL and persist safely to gitignored .env."""
+    prov, key, base_url = detect_provider(paste)
+    mdl = model or PROVIDER_DEFAULTS[prov][0]
+    os.environ["JETRUA_PROVIDER"] = prov
+    os.environ["JETRUA_MODEL"] = mdl
+    os.environ["JETRUA_BASE_URL"] = base_url
+    if prov == "gemini":
+        os.environ["GEMINI_API_KEY"] = key
+    elif prov != "ultra":
+        os.environ["JETRUA_API_KEY"] = key
+    os.environ["REFLEX_ROBOT_MODEL"] = mdl
+    os.environ["REFLEX_VLM_MODE"] = "live"
+
+    lines = [
+        f"JETRUA_PROVIDER={prov}",
+        f"JETRUA_MODEL={mdl}",
+        f"JETRUA_BASE_URL={base_url}",
+        f"JETRUA_API_KEY={key}",
+        *(["GEMINI_API_KEY=" + key] if prov == "gemini" else []),
+        "REFLEX_VLM_MODE=live",
+    ]
+    env_path.write_text("\n".join(lines) + "\n")
+    try:
+        os.chmod(env_path, 0o600)
+    except Exception:
+        pass
+    masked = key if key in ("ultra", "local", "ollama") else (f"{key[:6]}...{key[-4:]}" if len(key) > 12 else "****")
+    return {"ok": True, "provider": prov, "model": mdl, "base_url": base_url, "key_masked": masked}
+
+
+def active_config() -> dict[str, Any]:
+    load_dotenv()
+    prov = os.environ.get("JETRUA_PROVIDER")
+    if not prov:
+        if os.environ.get("GEMINI_API_KEY"):
+            prov = "gemini"
+        elif os.environ.get("JETRUA_API_KEY"):
+            prov = detect_provider(os.environ["JETRUA_API_KEY"])[0]
+        else:
+            prov = "ultra"
+    mdl = os.environ.get("JETRUA_MODEL") or PROVIDER_DEFAULTS.get(prov, PROVIDER_DEFAULTS["ultra"])[0]
+    key = os.environ.get("JETRUA_API_KEY") or os.environ.get("GEMINI_API_KEY") or ""
+    base_url = os.environ.get("JETRUA_BASE_URL") or PROVIDER_DEFAULTS.get(prov, ("", ""))[1]
+    return {"provider": prov, "model": mdl, "base_url": base_url, "configured": bool(key) or prov == "ultra"}
+
+
+def call_configured_llm(
+    system_prompt: str, user_prompt: str, jpg_bytes: bytes | None = None
+) -> tuple[str, int, dict[str, Any]] | None:
+    """Invoke active 1-paste REST provider (Anthropic / OpenAI / OpenRouter / Gemini / Ollama)."""
+    cfg = active_config()
+    prov, mdl, base_url = cfg["provider"], cfg["model"], cfg["base_url"]
+    key = os.environ.get("JETRUA_API_KEY") or os.environ.get("GEMINI_API_KEY") or ""
+    if prov == "ultra" or not key:
+        return None
+    b64 = base64.b64encode(jpg_bytes).decode() if jpg_bytes else ""
+
+    if prov == "gemini":
+        parts: list[dict[str, Any]] = ([{"inline_data": {"mime_type": "image/jpeg", "data": b64}}] if b64 else []) + [{"text": user_prompt}]
+        body = json.dumps({
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"parts": parts}],
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 260, "responseMimeType": "application/json"},
+        }).encode()
+        req = urllib.request.Request(f"{base_url}/{mdl}:generateContent?key={key}", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=12.0) as r:
+            res = json.loads(r.read().decode())
+        txt = res["candidates"][0]["content"]["parts"][0]["text"]
+        tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 680) or 680)
+        return txt, tok, {"provider": prov, "model": mdl, "source": f"{prov}-api"}
+
+    if prov == "anthropic":
+        content: list[dict[str, Any]] = (
+            [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}] if b64 else []
+        ) + [{"type": "text", "text": user_prompt}]
+        body = json.dumps({"model": mdl, "max_tokens": 300, "temperature": 0.0, "system": system_prompt,
+                           "messages": [{"role": "user", "content": content}]}).encode()
+        req = urllib.request.Request(base_url, data=body, headers={
+            "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01",
+        })
+        with urllib.request.urlopen(req, timeout=12.0) as r:
+            res = json.loads(r.read().decode())
+        txt = res["content"][0]["text"]
+        u = res.get("usage", {})
+        tok = int(u.get("input_tokens", 0)) + int(u.get("output_tokens", 0))
+        return txt, tok, {"provider": prov, "model": mdl, "source": "anthropic-api"}
+
+    # OpenAI / OpenRouter / Local Ollama / vLLM
+    msg_parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+    if b64:
+        msg_parts.insert(0, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    headers = {"Content-Type": "application/json"}
+    if key not in ("local", "ollama"):
+        headers["Authorization"] = f"Bearer {key}"
+    body = json.dumps({
+        "model": mdl, "temperature": 0.0, "max_tokens": 280,
+        "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": msg_parts}],
+    }).encode()
+    req = urllib.request.Request(base_url, data=body, headers=headers)
+    with urllib.request.urlopen(req, timeout=15.0) as r:
+        res = json.loads(r.read().decode())
+    txt = res["choices"][0]["message"]["content"]
+    tok = int(res.get("usage", {}).get("total_tokens", 680) or 680)
+    return txt, tok, {"provider": prov, "model": mdl, "source": f"{prov}-api"}

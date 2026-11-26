@@ -207,6 +207,14 @@ class Brain:
             tok = int(entry.get("tokens", 680)); self.tokens_spent += tok
             return parse_and_clamp_dag(entry.get("dag", entry), task, obb_json), time.perf_counter() - t0, tok
         if stream is not None and os.environ.get("REFLEX_VLM_MODE", "") != "mock":
+            try:
+                from jetrua.llm import call_configured_llm
+                r = call_configured_llm(NEON_SYSTEM_PROMPT, f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}", jpg_bytes)
+                if r is not None:
+                    self.tokens_spent += r[1]; self.last_usage = {**r[2], "fresh_tokens": r[1], "cached_tokens": 0, "raw": r[0]}
+                    return parse_and_clamp_dag(r[0], task, obb_json), time.perf_counter() - t0, r[1]
+            except Exception:
+                pass
             raw_txt, u, dt = stream.ask_dag(task, self.priors["active"]["cam_xy_residual_m"], obb_json)
             tok = int(u.get("fresh_tokens", 0)); self.tokens_spent += tok
             self.last_usage = {**u, "model": stream.model, "raw": raw_txt, "source": "gemini-ultra"}

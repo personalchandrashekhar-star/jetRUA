@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "active": {
+    "cam_xy_residual_m": [
+      0.0,
+      0.0
+    ],
+    "cruise_speed_mps": 0.145,
+    "parallax_mode": "two_stop",
+    "episodes_calibrated": 0,
+    "residual_std_m": 1.0,
+    "residual_history": []
+  },
+  "last_good_snapshot": {},
+  "canary": {
+    "promoted": false,
+    "rollback_count": 0,
+    "last_event": "init"
+  }
+}

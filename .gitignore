@@ -1,4 +1,8 @@
+.env
+.jetrua.env
 .venv
+.env
+.jetrua.env
 .venv/
 __pycache__/
 **/__pycache__/

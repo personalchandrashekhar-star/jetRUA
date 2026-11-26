@@ -58,3 +58,8 @@
   Bench: Tier0=87.5% | Tier2=Ep1=67%(20.1s)->Ep5=92%(14.3s)
   Memory: RAM_peak=838.3MB | VRAM=0.0MB (<1000MB cap)
   Tokens: 13600 spent | Model=gemini-neon
+[jetRUA status @ 18:04:05] Stage=Gate 6 | DevRemaining=0.0%
+  LOC: 1078/1100 | Git: 18 changed/untracked
+  Bench: Tier0=87.5% | Tier2=Ep1=67%(20.1s)->Ep5=92%(14.3s)
+  Memory: RAM_peak=838.3MB | VRAM=0.0MB (<1000MB cap)
+  Tokens: 13600 spent | Model=gemini-neon
