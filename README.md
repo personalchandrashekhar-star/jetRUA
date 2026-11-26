@@ -170,6 +170,18 @@ usd_bot.run("pick the red block and place it in the tray")
 
 ---
 
+## Architecture — Local vs. Cloud & How jetRUA Differs
+
+<p align="center">
+  <img src="./docs/assets/architecture_map.png" alt="jetRUA Architecture — Cloud Turn-0 vs Local 50 Hz Runtime" width="100%">
+</p>
+
+- **Cloud once at Turn 0, 100% local after:** `Brain` compiles a compact JSON `PrimitiveDAG` in 1 call, while `Eyes`, the `12 ms` `d_sandbox` physics dry-run, and the `50 Hz` `Spine` run locally on CPU (`< 1 GB` RAM) — eliminating the 40-turn cloud waits in REPL RUAs (`AMP1` / `world-use`).
+- **Depth-free RGB manipulation:** 2-height wrist parallax recovers 3D grasp depth from ordinary overhead + wrist RGB cameras without depth sensors.
+- **Self-calibrating `priors.json` flywheel:** Grasp-time encoder FK updates camera extrinsics across episodes and Canary-promotes faster trajectories with automatic rollback.
+
+---
+
 ## Studio
 
 Inspect live camera feeds, Turn-0 action graphs, and episode-to-episode `priors.json` calibration in the interactive Studio:
