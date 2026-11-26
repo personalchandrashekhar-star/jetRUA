@@ -129,14 +129,27 @@ class BimanualYAMArena:
         self.renderer.close()
 
 
-def _usda_to_mjcf(usd_path: Path) -> str:
-    """Convert an OpenUSD (.usda/.usd) articulation stage into runnable MuJoCo XML."""
-    txt = usd_path.read_text(errors="ignore")
-    joints = re.findall(r'def\s+PhysicsRevoluteJoint\s+"([^"]+)"', txt)
+def _usd_joints(usd_path: Path) -> list[str]:
+    raw_bytes = usd_path.read_bytes()
+    if raw_bytes.startswith(b"PXR-USDC"):
+        try:
+            from pxr import Usd  # type: ignore
+            stage = Usd.Stage.Open(str(usd_path))
+            jnts = [p.GetName() for p in stage.Traverse() if "Joint" in p.GetTypeName()]
+            if jnts:
+                return jnts
+        except ImportError as exc:
+            raise ValueError("Binary .usdc OpenUSD requires `pip install usd-core`, or export as ASCII .usda.") from exc
+    txt = raw_bytes.decode("utf-8", errors="ignore")
+    joints = re.findall(r'def\s+Physics(?:Revolute|Prismatic)?Joint\s+"([^"]+)"', txt)
     if not joints:
         joints = re.findall(r'def\s+Xform\s+"(joint[^"]+|shoulder[^"]+|elbow[^"]+|wrist[^"]+)"', txt)
-    if not joints:
-        joints = ["j1", "j2", "j3", "j4", "j5"]
+    return joints or ["j1", "j2", "j3", "j4", "j5"]
+
+
+def _usda_to_mjcf(usd_path: Path) -> str:
+    """Convert an OpenUSD (.usd/.usda/.usdc) articulation stage into runnable MuJoCo XML."""
+    joints = _usd_joints(usd_path)
     nested_open, nested_close, acts = [], [], []
     for i, jn in enumerate(joints[:7]):
         axis = "0 0 1" if i == 0 else ("1 0 0" if i == len(joints[:7]) - 1 else "0 1 0")
@@ -147,7 +160,7 @@ def _usda_to_mjcf(usd_path: Path) -> str:
         )
         nested_close.append("</body>")
         acts.append(f'<position name="{jn}" joint="{jn}" ctrlrange="-2.8 2.8" kp="50" kv="4"/>')
-    if '<' in "".join(nested_open):
+    if nested_open:
         nested_open[-1] += '<site name="tcp_site" pos="0 0 0.14" size="0.008"/><camera name="wrist_cam" pos="0.03 0 0.10" xyaxes="0 -1 0 0.3 0 0.95" fovy="60"/>'
     return (
         f'<mujoco model="usd_{usd_path.stem}"><option timestep="0.002"/>'
@@ -159,8 +172,8 @@ def _usda_to_mjcf(usd_path: Path) -> str:
     )
 
 
-def from_robot(target: str | Path, tcp_site: str | None = None, wrist_cam: str | None = None, top_cam: str | None = None) -> dict[str, Any]:
-    """Load Bimanual YAM, SO-101, or any MJCF (.xml) / URDF (.urdf) / OpenUSD (.usd/.usda)."""
+def load_robot_spec(target: str | Path, tcp_site: str | None = None, wrist_cam: str | None = None, top_cam: str | None = None) -> dict[str, Any]:
+    """Load internal robot dict for Bimanual YAM, SO-101, MJCF (.xml), URDF, or OpenUSD (.usd/.usda/.usdc)."""
     t_str = str(target)
     low = t_str.lower()
     if low in ("bimanual_yam", "yam"):
@@ -171,27 +184,23 @@ def from_robot(target: str | Path, tcp_site: str | None = None, wrist_cam: str |
         return {"kind": "so101", "env": env, "model": env.model, "tcp_site": "gripperframe", "wrist_cam": "wrist_cam", "top_cam": "top_cam", "arm_joints": ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]}
 
     p = Path(t_str)
-    if p.suffix.lower() in (".usd", ".usda", ".usdc"):
-        try:
-            from pxr import Usd  # type: ignore
-            _ = Usd.Stage.Open(str(p))
-        except Exception:
-            pass
-        m = mujoco.MjModel.from_xml_string(_usda_to_mjcf(p))
-    else:
-        m = mujoco.MjModel.from_xml_path(str(p))
+    m = mujoco.MjModel.from_xml_string(_usda_to_mjcf(p)) if p.suffix.lower() in (".usd", ".usda", ".usdc") else mujoco.MjModel.from_xml_path(str(p))
     d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
     jnts = [m.joint(i).name for i in range(m.njnt) if m.jnt_type[i] == mujoco.mjtJoint.mjJNT_HINGE and m.joint(i).name]
     sites = [m.site(i).name for i in range(m.nsite) if m.site(i).name]
     cams = [m.camera(i).name for i in range(m.ncam) if m.camera(i).name]
     return {
-        "kind": f"custom:{p.suffix.lstrip('.') or 'mjcf'}", "path": str(p), "model": m, "data": d,
-        "arm_joints": jnts,
+        "kind": f"custom:{p.suffix.lstrip('.') or 'mjcf'}", "path": str(p), "model": m, "data": d, "arm_joints": jnts,
         "tcp_site": tcp_site or (sites[-1] if sites else ""),
         "wrist_cam": wrist_cam or next((c for c in cams if "wrist" in c.lower()), cams[-1] if cams else ""),
         "top_cam": top_cam or next((c for c in cams if "top" in c.lower()), cams[0] if cams else ""),
     }
+
+
+def from_robot(target: str | Path = "bimanual_yam", tcp_site: str | None = None, wrist_cam: str | None = None, top_cam: str | None = None) -> Harness:
+    """LeRobot-style unified loader returning a runnable `Harness` for ANY robot or USD/URDF/MJCF."""
+    return Harness.from_robot(target, tcp_site=tcp_site, wrist_cam=wrist_cam, top_cam=top_cam)
 
 
 def from_libero(suite: str = "libero_10", task_id: int = 0, env: Any = None) -> LIBEROAdapter:
@@ -265,7 +274,7 @@ class Harness:
         if low.startswith("libero"):
             suite, _, idx = low.partition(":")
             return cls(from_libero(suite, int(idx or 0)), name=low)
-        info = from_robot(target, **kw)
+        info = load_robot_spec(target, **kw)
         return cls(info, name=info["kind"])
 
     @classmethod

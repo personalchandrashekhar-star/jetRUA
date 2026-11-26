@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from jetrua.llm import active_config, connect
-from jetrua.universal import Harness, from_robot
-from reflex.sim_bench import TASKS, query_memory_mb
+from jetrua.universal import Harness, load_robot_spec
+from reflex.eyes import Eyes
+from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
+from reflex.spine import Spine
 
 TOOLS = [
     {"name": "jetrua_info", "description": "Inspect jetRUA runtime, active 1-paste LLM, memory, and supported embodiments.",
@@ -17,6 +20,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"key_or_url": {"type": "string"}, "model": {"type": "string"}}, "required": ["key_or_url"]}},
     {"name": "jetrua_load_robot", "description": "Load bimanual_yam, so101, or any .xml/.urdf/.usd robot articulation.",
      "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}},
+    {"name": "jetrua_observe", "description": "Capture overhead/wrist cameras and oriented bounding boxes (OBBs) from SO-101.",
+     "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "seed": {"type": "integer"}}}},
+    {"name": "jetrua_dryrun_12ms", "description": "Run dual-MjData d_sandbox IK + tabletop collision preflight check for [x,y,z].",
+     "inputSchema": {"type": "object", "properties": {"xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}}, "required": ["xyz"]}},
     {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, YAM, or custom USD/MJCF.",
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "instruction": {"type": "string"}, "seed": {"type": "integer"}}, "required": ["robot"]}},
 ]
@@ -34,14 +41,27 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
         name, args = params.get("name"), params.get("arguments") or {}
         if name == "jetrua_info":
             ram, vram = query_memory_mb()
-            payload: Any = {"llm": active_config(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "libero_10", "*.usd/*.urdf/*.xml"]}
+            payload: Any = {"llm": active_config(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "libero_10..90", "*.usd/*.urdf/*.xml"]}
         elif name == "jetrua_connect_llm":
             payload = connect(args["key_or_url"], model=args.get("model"))
         elif name == "jetrua_load_robot":
-            info = from_robot(args["target"])
+            info = load_robot_spec(args["target"])
             payload = {"kind": info["kind"], "arm_joints": info["arm_joints"], "tcp_site": info["tcp_site"], "wrist_cam": info["wrist_cam"], "top_cam": info["top_cam"]}
             if "env" in info and hasattr(info["env"], "close"):
                 info["env"].close()
+        elif name == "jetrua_observe":
+            env = SO101BenchEnv(args.get("task") if args.get("task") in TASKS else "so101_pick_place")
+            obs = env.reset(seed=int(args.get("seed", 0)))
+            obbs = Eyes(env.nominal_cameras()).extract_top_obbs(obs["top_rgb"])
+            env.close()
+            payload = {"obbs": obbs}
+        elif name == "jetrua_dryrun_12ms":
+            env = SO101BenchEnv("so101_pick_place")
+            sp = Spine(env)
+            q, err = sp.solve_ik(np.asarray(args["xyz"], dtype=np.float64), float(args.get("yaw", 0.0)))
+            safe = sp._preflight_12ms(q, sp.jaw_lo)
+            env.close()
+            payload = {"reachable": bool(safe and err < 0.01), "safe_above_table": safe, "ik_err_mm": round(err * 1000.0, 2)}
         elif name == "jetrua_run_task":
             h = Harness.from_robot(args["robot"])
             r = h.run(args.get("instruction", "so101_pick_place"), seed=int(args.get("seed", 0)))

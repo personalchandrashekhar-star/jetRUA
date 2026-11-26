@@ -81,7 +81,7 @@ Designed to feel as immediate as **LeRobot**:
 git clone https://github.com/personalchandrashekhar-star/jetRUA.git && cd jetRUA
 pip install -e .
 jetrua info              # inspect detected robots, LIBERO/OpenUSD & active LLM
-jetrua                   # launches the side-by-side Live Studio at http://127.0.0.1:8080
+jetrua                   # launches the editorial Live Studio at http://127.0.0.1:8080
 ```
 
 ```python
@@ -175,8 +175,8 @@ usd_bot.run("pick the red block and place it in the tray")
 
 ## Live Studio
 
-Launch the editorial Side-by-Side (`Raw VLM` vs `With jetRUA`) & Solo Token-Saver studio at `http://127.0.0.1:8080`:
+Launch the editorial Live Studio (Bimanual YAM + SO-101, live wrist-cam policy tiles, and 1-Paste LLM switcher) at `http://127.0.0.1:8080`:
 
 ```bash
-.venv/bin/python -m jetrua --port 8080
+jetrua --port 8080
 ```

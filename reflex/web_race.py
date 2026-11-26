@@ -494,6 +494,7 @@ class SoloArena:
 
     def auth_paste(self, key_or_url: str, model: str | None = None) -> dict[str, Any]:
         res = connect_llm_key(key_or_url, model=model)
+        self._swap_stream_if_needed(res["model"], True)
         with self._ctrl_lock, self.state_lock:
             self.model_name = res["model"]
             self.live_mode = True
@@ -669,6 +670,7 @@ ws.onmessage = (ev) => {
   setTxt('p1Lbl', d.embodiment === 'bimanual_yam' ? 'Left wrist · policy input' : 'Overhead camera (SoM)');
   setTxt('p2Lbl', d.embodiment === 'bimanual_yam' ? 'Right wrist · policy input' : 'Wrist camera (50 Hz)');
   setTxt('llmKpi', (d.llm ? (d.llm.provider + ' / ' + d.llm.model) : d.model));
+  setTxt('llmBadge', d.llm ? ('Active: ' + d.llm.provider + ' / ' + d.llm.model) : '');
   setTxt('vlmKpi', d.agent.vlm_ms + 'ms (' + d.agent.api_calls + ' call)');
   setTxt('tokKpi', d.agent.fresh_tokens + ' / ' + d.agent.cached_tokens);
   setTxt('memKpi', d.ram_mb + ' / ' + d.vram_mb + ' MB');

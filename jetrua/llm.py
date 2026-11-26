@@ -68,8 +68,10 @@ def connect(paste: str, model: str | None = None, env_path: Path = ENV_PATH) -> 
     os.environ["JETRUA_BASE_URL"] = base_url
     if prov == "gemini":
         os.environ["GEMINI_API_KEY"] = key
-    elif prov != "ultra":
-        os.environ["JETRUA_API_KEY"] = key
+    else:
+        os.environ.pop("GEMINI_API_KEY", None)
+        if prov != "ultra":
+            os.environ["JETRUA_API_KEY"] = key
     os.environ["REFLEX_ROBOT_MODEL"] = mdl
     os.environ["REFLEX_VLM_MODE"] = "live"
 

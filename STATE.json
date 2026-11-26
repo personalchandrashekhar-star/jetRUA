@@ -43,7 +43,7 @@
     }
   },
   "metrics": {
-    "core_loc": 1078,
+    "core_loc": 1079,
     "tier0_pass_rate": 0.875,
     "tier2_ep1_pass_rate": 0.667,
     "tier2_ep5_pass_rate": 0.917,

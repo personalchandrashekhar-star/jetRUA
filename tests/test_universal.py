@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 import jetrua
 from jetrua.llm import connect, detect_provider
 from jetrua.mcp_server import handle_rpc
-from jetrua.universal import LIBEROAdapter
+from jetrua.universal import LIBEROAdapter, load_robot_spec
 
 
 def test_one_paste_llm_autodetect(tmp_path: Path) -> None:
@@ -48,9 +48,19 @@ def test_openusd_libero_and_lerobot_adapters(tmp_path: Path) -> None:
         '  def PhysicsRevoluteJoint "j1" {}\n  def PhysicsRevoluteJoint "j2" {}\n'
         '  def PhysicsRevoluteJoint "j3" {}\n  def PhysicsRevoluteJoint "j4" {}\n}\n'
     )
-    h_usd = jetrua.Harness.from_robot(usd_file)
+    h_usd = jetrua.from_robot(usd_file)
     res_usd = h_usd.run("reach target")
     assert res_usd.success is True and "usd" in res_usd.robot and "joints=4" in res_usd.details
+    spec = load_robot_spec("so101")
+    spec["env"].close()
+
+    bad_usdc = tmp_path / "binary_robot.usdc"
+    bad_usdc.write_bytes(b"PXR-USDC\x00\x01binary")
+    try:
+        jetrua.from_robot(bad_usdc)
+        assert False, "Expected ValueError on PXR-USDC without usd-core"
+    except ValueError as exc:
+        assert "usd-core" in str(exc)
 
     class _MockLiberoEnv:
         def reset(self) -> dict:
@@ -82,3 +92,7 @@ def test_mcp_stdio_rpc_roundtrip() -> None:
     info = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "jetrua_info", "arguments": {}}})
     parsed = json.loads(info["result"]["content"][0]["text"])
     assert "robots" in parsed and parsed["ram_mb"] < 1000.0
+    dry = handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "jetrua_dryrun_12ms", "arguments": {"xyz": [0.22, 0.0, 0.018]}}})
+    assert json.loads(dry["result"]["content"][0]["text"])["reachable"] is True
+    obs = handle_rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "jetrua_observe", "arguments": {"seed": 0}}})
+    assert len(json.loads(obs["result"]["content"][0]["text"])["obbs"]) >= 1
