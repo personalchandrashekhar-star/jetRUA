@@ -1,0 +1,571 @@
+{
+  "so101_pick_place__ep1": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.1934,
+          -0.0628,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2133,
+          0.1063,
+          0.036
+        ]
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_pick_place__ep2": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2638,
+          -0.1181,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2406,
+          0.0851,
+          0.036
+        ]
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_pick_place__ep3": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2518,
+          -0.1029,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2205,
+          0.0896,
+          0.036
+        ]
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_pick_place__ep4": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2449,
+          -0.0636,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2395,
+          0.0896,
+          0.036
+        ]
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_pick_place__ep5": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2645,
+          -0.0326,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2378,
+          0.0896,
+          0.036
+        ]
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_stack_cubes__ep1": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.224,
+          -0.0196,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.1995,
+          0.0909,
+          0.052
+        ],
+        "stack_align": true,
+        "align_target": "blue"
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_stack_cubes__ep2": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.1779,
+          -0.0844,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2136,
+          0.0979,
+          0.052
+        ],
+        "stack_align": true,
+        "align_target": "blue"
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_stack_cubes__ep3": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.1776,
+          -0.057,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2125,
+          0.0482,
+          0.052
+        ],
+        "stack_align": true,
+        "align_target": "blue"
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_stack_cubes__ep4": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.1917,
+          -0.0485,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2343,
+          0.0449,
+          0.052
+        ],
+        "stack_align": true,
+        "align_target": "blue"
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_stack_cubes__ep5": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2204,
+          -0.061,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.1777,
+          0.0985,
+          0.052
+        ],
+        "stack_align": true,
+        "align_target": "blue"
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_sort_two__ep1": {
+    "dag": [
+      {
+        "primitive": "singulate",
+        "target_xyz": [
+          0.2372,
+          -0.0476,
+          0.0175
+        ],
+        "dir_xy": [
+          -0.013399999999999995,
+          0.03599999999999999
+        ],
+        "refresh": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2372,
+          -0.0476,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.22,
+          0.125,
+          0.02
+        ],
+        "world_frame": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2506,
+          -0.0836,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.22,
+          -0.125,
+          0.02
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_sort_two__ep2": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2853,
+          -0.0361,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.245,
+          0.104,
+          0.02
+        ],
+        "world_frame": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.217,
+          -0.0444,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2461,
+          -0.1313,
+          0.02
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_sort_two__ep3": {
+    "dag": [
+      {
+        "primitive": "singulate",
+        "target_xyz": [
+          0.2492,
+          -0.0272,
+          0.0175
+        ],
+        "dir_xy": [
+          -0.012200000000000016,
+          0.038400000000000004
+        ],
+        "refresh": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2492,
+          -0.0272,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.22,
+          0.125,
+          0.02
+        ],
+        "world_frame": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2614,
+          -0.0656,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.22,
+          -0.125,
+          0.02
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_sort_two__ep4": {
+    "dag": [
+      {
+        "primitive": "singulate",
+        "target_xyz": [
+          0.2222,
+          -0.0178,
+          0.0175
+        ],
+        "dir_xy": [
+          0.03520000000000001,
+          -0.0279
+        ],
+        "refresh": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2222,
+          -0.0178,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.245,
+          0.1035,
+          0.02
+        ],
+        "world_frame": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.187,
+          0.0101,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2461,
+          -0.1313,
+          0.02
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_sort_two__ep5": {
+    "dag": [
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.2815,
+          -0.0505,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.245,
+          0.104,
+          0.02
+        ],
+        "world_frame": true
+      },
+      {
+        "primitive": "pick",
+        "target_xyz": [
+          0.26,
+          -0.05,
+          0.0175
+        ],
+        "parallax": true
+      },
+      {
+        "primitive": "place",
+        "target_xyz": [
+          0.2461,
+          -0.1135,
+          0.02
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_push_sweep__ep1": {
+    "dag": [
+      {
+        "primitive": "sweep",
+        "target_xyz": [
+          0.2263,
+          -0.0405,
+          0.0175
+        ],
+        "goal_xyz": [
+          0.2229,
+          0.1155,
+          0.018
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_push_sweep__ep2": {
+    "dag": [
+      {
+        "primitive": "sweep",
+        "target_xyz": [
+          0.2348,
+          -0.0434,
+          0.0175
+        ],
+        "goal_xyz": [
+          0.2399,
+          0.1085,
+          0.018
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_push_sweep__ep3": {
+    "dag": [
+      {
+        "primitive": "sweep",
+        "target_xyz": [
+          0.2487,
+          -0.0436,
+          0.0175
+        ],
+        "goal_xyz": [
+          0.2185,
+          0.1037,
+          0.018
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_push_sweep__ep4": {
+    "dag": [
+      {
+        "primitive": "sweep",
+        "target_xyz": [
+          0.194,
+          -0.072,
+          0.0175
+        ],
+        "goal_xyz": [
+          0.1951,
+          0.0837,
+          0.018
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  },
+  "so101_push_sweep__ep5": {
+    "dag": [
+      {
+        "primitive": "sweep",
+        "target_xyz": [
+          0.2157,
+          -0.0161,
+          0.0175
+        ],
+        "goal_xyz": [
+          0.2247,
+          0.1102,
+          0.018
+        ],
+        "world_frame": true
+      }
+    ],
+    "tokens": 680
+  }
+}

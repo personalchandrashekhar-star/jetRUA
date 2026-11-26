@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "active": {
+    "cam_xy_residual_m": [
+      0.0096,
+      0.0138
+    ],
+    "cruise_speed_mps": 0.155,
+    "parallax_mode": "single_flyby",
+    "episodes_calibrated": 4,
+    "residual_std_m": 0.00635,
+    "residual_history": [
+      [
+        0.0106,
+        0.0136
+      ],
+      [
+        0.0112,
+        0.012
+      ],
+      [
+        0.0086,
+        0.0169
+      ],
+      [
+        0.0018,
+        0.0197
+      ],
+      [
+        0.0158,
+        0.0067
+      ]
+    ]
+  },
+  "last_good_snapshot": {
+    "cam_xy_residual_m": [
+      0.0109,
+      0.0128
+    ],
+    "cruise_speed_mps": 0.082,
+    "parallax_mode": "two_stop",
+    "episodes_calibrated": 2,
+    "residual_std_m": 0.00085,
+    "residual_history": [
+      [
+        0.0106,
+        0.0136
+      ],
+      [
+        0.0112,
+        0.012
+      ]
+    ]
+  },
+  "canary": {
+    "promoted": true,
+    "rollback_count": 1,
+    "last_event": "promoted"
+  }
+}

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jetrua"
+version = "0.1.0"
+description = "jetRUA: Sub-20s Domain-Randomized SO-101 Manipulation Harness Powered by Gemini Neon"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "mujoco>=3.2",
+  "opencv-python-headless>=4.9",
+  "numpy>=1.26",
+  "scipy>=1.12",
+  "onnxruntime>=1.18",
+  "psutil>=5.9",
+  "imageio-ffmpeg>=0.5",
+  "aiohttp>=3.10",
+]
+
+[project.scripts]
+jetrua = "reflex:main"
+reflex = "reflex:main"
+
+[tool.setuptools.packages.find]
+include = ["reflex*", "jetrua*"]

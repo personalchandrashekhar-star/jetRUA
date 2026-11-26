@@ -1,0 +1,220 @@
+"""RGB-only dual-camera perception (CLAHE/HSV OBBs + 2-Height Parallax Z + SoM)."""
+from __future__ import annotations
+
+import json, os, time
+from typing import Any
+import cv2, numpy as np
+
+
+def _quat_to_mat(q: np.ndarray) -> np.ndarray:
+    w, x, y, z = q / max(float(np.linalg.norm(q)), 1e-9)
+    return np.array([
+        [1 - 2*(y*y + z*z), 2*(x*y - z*w), 2*(x*z + y*w)],
+        [2*(x*y + z*w), 1 - 2*(x*x + z*z), 2*(y*z - x*w)],
+        [2*(x*z - y*w), 2*(y*z + x*w), 1 - 2*(x*x + y*y)],
+    ], dtype=np.float64)
+
+
+class LazyONNXSegmenter:
+    """Lazy FP16/CPU ONNX segmenter (<0.80 GB RAM/VRAM) loaded only when needed."""
+
+    def __init__(self, model_path: str | None = None) -> None:
+        self.model_path = model_path or os.environ.get("REFLEX_SAM_ONNX", "")
+        self.session: Any = None
+
+    def ensure_loaded(self) -> bool:
+        if self.session is not None:
+            return True
+        if not self.model_path or not os.path.exists(self.model_path):
+            return False
+        import onnxruntime as ort
+        self.session = ort.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
+        return True
+
+
+class Eyes:
+    """Zero-depth dual-camera perception with 2-height wrist parallax & SoM stitching."""
+
+    def __init__(self, nominal_cams: dict[str, Any], priors: dict[str, Any] | None = None) -> None:
+        self.w, self.h = int(nominal_cams["width"]), int(nominal_cams["height"])
+        self.top_pos = np.asarray(nominal_cams["top_pos"], dtype=np.float64)
+        self.top_rot = _quat_to_mat(np.asarray(nominal_cams["top_quat"], dtype=np.float64))
+        self.top_fy = (self.h / 2.0) / np.tan(np.deg2rad(float(nominal_cams["top_fovy"])) / 2.0)
+        self.wrist_fy = (self.h / 2.0) / np.tan(np.deg2rad(float(nominal_cams["wrist_fovy"])) / 2.0)
+        self.priors, self.onnx, self.last_cv_wall_s = priors or {}, LazyONNXSegmenter(), 0.0
+
+    def _ray_from_pixel(self, u: float, v: float, cam_pos: np.ndarray, cam_rot: np.ndarray, fy: float) -> tuple[np.ndarray, np.ndarray]:
+        d_cam = np.array([(u - self.w / 2.0) / fy, -(v - self.h / 2.0) / fy, -1.0], dtype=np.float64)
+        return cam_pos, cam_rot @ (d_cam / np.linalg.norm(d_cam))
+
+    def top_pixel_to_xy(self, u: float, v: float, z_plane: float = 0.0175) -> np.ndarray:
+        orig, d = self._ray_from_pixel(u, v, self.top_pos, self.top_rot, self.top_fy)
+        xy = (orig + ((z_plane - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d)[:2]
+        return xy + np.asarray(self.priors.get("cam_xy_residual_m", [0.0, 0.0]), dtype=np.float64)
+
+    def _color_masks(self, rgb: np.ndarray) -> dict[str, np.ndarray]:
+        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+        lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(lab[:, :, 0])
+        hsv = cv2.cvtColor(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), cv2.COLOR_RGB2HSV)
+        r_m = cv2.inRange(hsv, (0, 80, 45), (12, 255, 255)) | cv2.inRange(hsv, (166, 80, 45), (180, 255, 255))
+        b_m, y_m, g_m = cv2.inRange(hsv, (96, 80, 45), (134, 255, 255)), cv2.inRange(hsv, (18, 95, 70), (38, 255, 255)), cv2.inRange(hsv, (42, 60, 40), (88, 255, 255))
+        k = np.ones((3, 3), np.uint8)
+        return {c: cv2.morphologyEx(m, cv2.MORPH_OPEN, k) for c, m in (("red", r_m), ("blue", b_m), ("yellow", y_m), ("green", g_m))}
+
+    def extract_top_obbs(self, top_rgb: np.ndarray) -> list[dict[str, Any]]:
+        t0 = time.perf_counter()
+        masks, hsv_raw = self._color_masks(top_rgb), cv2.cvtColor(top_rgb, cv2.COLOR_RGB2HSV)
+        obbs, idx = [], 1
+        for color, mask in masks.items():
+            for cnt in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+                area = float(cv2.contourArea(cnt))
+                if area < 180:
+                    continue
+                rect = cv2.minAreaRect(cnt)
+                (u, v), _, _ = rect
+                xy = self.top_pixel_to_xy(u, v, z_plane=0.0175)
+                if not (0.08 <= xy[0] <= 0.36 and -0.22 <= xy[1] <= 0.22):
+                    continue
+                c_mask = np.zeros(mask.shape, dtype=np.uint8)
+                cv2.drawContours(c_mask, [cnt], -1, 255, -1)
+                p80_sat = float(np.percentile(hsv_raw[:, :, 1][c_mask > 0], 80))
+                if color in ("red", "blue") and area >= 1850:
+                    hi_sub = cv2.morphologyEx(c_mask & (hsv_raw[:, :, 1] >= 180).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+                    for sc in cv2.findContours(hi_sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+                        sa = float(cv2.contourArea(sc))
+                        if 180 <= sa < 1850:
+                            srect = cv2.minAreaRect(sc); (su, sv), _, _ = srect; sxy = self.top_pixel_to_xy(su, sv, z_plane=0.0175)
+                            sb = cv2.boxPoints(srect); sp0, sp1 = self.top_pixel_to_xy(sb[0][0], sb[0][1]), self.top_pixel_to_xy(sb[1][0], sb[1][1])
+                            obbs.append({"id": str(idx), "color": color, "kind": "cube", "uv": [round(su, 1), round(sv, 1)],
+                                         "area": int(sa), "xyz": [round(float(sxy[0]), 4), round(float(sxy[1]), 4), 0.0175],
+                                         "yaw": round(float(np.arctan2(sp1[1] - sp0[1], sp1[0] - sp0[0])), 3)})
+                            idx += 1
+                kind = "cube" if (area < 1850 and p80_sat > 85.0) else ("bin" if color == "green" else "zone")
+                box = cv2.boxPoints(rect)
+                p0, p1 = self.top_pixel_to_xy(box[0][0], box[0][1]), self.top_pixel_to_xy(box[1][0], box[1][1])
+                obbs.append({"id": str(idx), "color": color, "kind": kind, "uv": [round(u, 1), round(v, 1)],
+                             "area": int(area), "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175],
+                             "yaw": round(float(np.arctan2(p1[1] - p0[1], p1[0] - p0[0])), 3)})
+                idx += 1
+        cubes = [o for o in obbs if o["kind"] == "cube"]
+        for i, a in enumerate(cubes):
+            for b in cubes[i + 1 :]:
+                d = float(np.linalg.norm(np.array(a["xyz"][:2]) - np.array(b["xyz"][:2])))
+                if d < 0.054:
+                    a["touching_with"], b["touching_with"] = b["id"], a["id"]
+                    a["min_gap_m"] = b["min_gap_m"] = round(max(0.0, d - 0.035), 4)
+        self.last_cv_wall_s += time.perf_counter() - t0
+        return obbs
+
+    def _find_wrist_centroid(self, wrist_rgb: np.ndarray, color: str | None) -> tuple[float, float, float] | None:
+        t0 = time.perf_counter()
+        masks, hsv_raw = self._color_masks(wrist_rgb), cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2HSV)
+        keys = [color] if (color and color in masks) else ["red", "blue", "yellow"]
+        best, fallback, ker = None, None, np.ones((3, 3), np.uint8)
+        hi_sat = (hsv_raw[:, :, 1] >= 165).astype(np.uint8) * 255
+        for k in keys:
+            for pass_idx, m_use in enumerate((cv2.morphologyEx(masks[k] & hi_sat, cv2.MORPH_OPEN, ker), masks[k])):
+                for c in cv2.findContours(m_use, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+                    area = float(cv2.contourArea(c))
+                    bx, by, bw, bh = cv2.boundingRect(c)
+                    if area < 220 or area > 42000 or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
+                        continue
+                    c_mask = np.zeros(m_use.shape, dtype=np.uint8)
+                    cv2.drawContours(c_mask, [c], -1, 255, -1)
+                    msat = float(np.percentile(hsv_raw[:, :, 1][c_mask > 0], 80))
+                    if msat < 105.0:
+                        continue
+                    (u, v), _, _ = cv2.minAreaRect(c)
+                    score = area - 2.0 * np.hypot(u - self.w * 0.5, v - self.h * 0.52)
+                    if pass_idx == 0 and msat >= 165.0 and (best is None or score > best[0]):
+                        best = (score, float(u), float(v), area)
+                    elif pass_idx == 1 and msat >= 110.0 and area < 16000 and (fallback is None or score > fallback[0]):
+                        fallback = (score, float(u), float(v), area)
+        pick = best or fallback
+        self.last_cv_wall_s += time.perf_counter() - t0
+        return None if pick is None else (pick[1], pick[2], pick[3])
+
+    def _wrist_ray_at(self, spine: Any, color: str | None) -> tuple[np.ndarray, np.ndarray] | None:
+        obs = spine.env.observe()
+        c = self._find_wrist_centroid(obs["wrist_rgb"], color)
+        if c is None:
+            return None
+        p_cam, r_cam = spine.fk_wrist_cam(obs["q_rad"])
+        return self._ray_from_pixel(c[0], c[1], p_cam, r_cam, self.wrist_fy)
+
+    def locate_in_wrist(self, spine: Any, color: str | None, approx_z: float = 0.0175) -> np.ndarray | None:
+        ray = self._wrist_ray_at(spine, color)
+        if ray is None:
+            return None
+        orig, d = ray
+        p = orig + ((approx_z - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d
+        return np.array([float(np.clip(p[0], 0.115, 0.33)), float(np.clip(p[1], -0.18, 0.18)), approx_z])
+
+    def refine_hover_xyz_parallax(self, spine: Any, color: str | None, nominal_xyz: np.ndarray, mode: str = "two_stop") -> np.ndarray:
+        """2-height wrist-cam bounded-Z parallax solving (X,Y,Z) despite top_cam bump."""
+        nx, ny, nz = float(nominal_xyz[0]), float(nominal_xyz[1]), float(nominal_xyz[2])
+        if mode == "single_flyby":
+            p = self.locate_in_wrist(spine, color, approx_z=0.024)
+            return nominal_xyz if p is None else np.array([p[0], p[1], nz])
+
+        spine.move_tcp(np.array([nx, float(np.clip(ny + 0.050, -0.14, 0.14)), 0.145]), 0.0, jaw_val=spine.cfg.jaw_max)
+        for _ in range(2):
+            spine.env.step_ctrl(spine.d_real.ctrl[spine.act_ids])
+        ray1 = self._wrist_ray_at(spine, color)
+        if ray1 is None:
+            for fx, fy, fz in ((0.19, 0.06, 0.110), (0.24, 0.02, 0.110), (0.19, -0.02, 0.110)):
+                spine.move_tcp(np.array([fx, fy, fz]), 0.0, jaw_val=spine.cfg.jaw_max)
+                ray1 = self._wrist_ray_at(spine, color)
+                if ray1 is not None:
+                    break
+        if ray1 is not None:
+            o1, d1 = ray1
+            p_mid = o1 + ((nz + 0.007 - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
+            vx, vy = float(np.clip(p_mid[0], 0.125, 0.32)), float(np.clip(p_mid[1], -0.15, 0.15))
+        else:
+            vx, vy = nx, ny
+        spine.move_tcp(np.array([max(0.125, vx - 0.008), float(np.clip(vy + 0.038, -0.14, 0.14)), 0.118]), 0.0, jaw_val=spine.cfg.jaw_max)
+        for _ in range(2):
+            spine.env.step_ctrl(spine.d_real.ctrl[spine.act_ids])
+        ray2 = self._wrist_ray_at(spine, color)
+        if ray1 is None and ray2 is None:
+            return nominal_xyz
+        if ray2 is None or ray1 is None:
+            orig, d = ray1 or ray2
+            p = orig + ((nz + 0.007 - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d
+            return np.array([float(np.clip(p[0], 0.115, 0.33)), float(np.clip(p[1], -0.18, 0.18)), nz])
+        o1, d1 = ray1; o2, d2 = ray2
+        best_z, best_gap = nz + 0.007, 1e9
+        for z_cand in np.linspace(0.018, 0.036, 10):
+            p1 = o1 + ((z_cand - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
+            p2 = o2 + ((z_cand - o2[2]) / (d2[2] if abs(d2[2]) > 1e-5 else -1.0)) * d2
+            gap = float(np.linalg.norm(p1[:2] - p2[:2]))
+            if gap < best_gap:
+                best_gap, best_z = gap, float(z_cand)
+        if best_gap > 0.012:
+            p1 = o1 + ((nz + 0.007 - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
+            return np.array([float(np.clip(p1[0], 0.115, 0.33)), float(np.clip(p1[1], -0.18, 0.18)), nz])
+        p_final = o2 + ((best_z - o2[2]) / (d2[2] if abs(d2[2]) > 1e-5 else -1.0)) * d2
+        return np.array([float(np.clip(p_final[0], 0.115, 0.33)), float(np.clip(p_final[1], -0.18, 0.18)), float(np.clip(best_z - 0.008, 0.0165, 0.021))])
+
+    def refresh_step_targets(self, spine: Any, dag: dict[str, Any]) -> None:
+        obbs = self.extract_top_obbs(spine.env.observe()["top_rgb"])
+        for st in dag.get("steps", []):
+            if st.get("op") == "pick" and st.get("target") in ("red", "blue", "yellow"):
+                match = next((o for o in obbs if o["color"] == st["target"] and o["kind"] == "cube"), None)
+                if match is not None:
+                    st["xyz"], st["yaw"] = match["xyz"], match["yaw"]
+
+    def build_turn0_packet(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray, obbs: list[dict[str, Any]]) -> tuple[bytes, str]:
+        t0 = time.perf_counter()
+        top_512 = cv2.resize(top_rgb, (512, 512), interpolation=cv2.INTER_AREA)
+        wrist_512 = cv2.resize(wrist_rgb, (512, 512), interpolation=cv2.INTER_AREA)
+        sx, sy = 512.0 / self.w, 512.0 / self.h
+        for o in obbs:
+            u, v = int(o["uv"][0] * sx), int(o["uv"][1] * sy)
+            cv2.circle(top_512, (u, v), 10, (255, 255, 0), 2)
+            cv2.putText(top_512, f"[{o['id']}:{o['color'][0].upper()}]", (max(4, u - 18), max(16, v - 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 2)
+        ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(np.hstack([top_512, wrist_512]), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 75])
+        compact = [{"id": o["id"], "c": o["color"], "k": o["kind"], "xyz": o["xyz"], "y": o["yaw"], **({"gap": o["min_gap_m"]} if "min_gap_m" in o else {})} for o in obbs]
+        self.last_cv_wall_s += time.perf_counter() - t0
+        return (jpg.tobytes() if ok else b""), json.dumps(compact, separators=(",", ":"))

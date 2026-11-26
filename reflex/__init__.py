@@ -1,0 +1,40 @@
+"""reflex: Sub-20s Domain-Randomized Manipulation Harness Powered by Gemini Neon."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from reflex.brain import Brain, parse_and_clamp_dag
+from reflex.eyes import Eyes
+from reflex.sim_bench import EpisodeMetrics, SO101BenchEnv, TASKS
+from reflex.spine import SO101_CFG, Spine
+
+__all__ = ["Brain", "EpisodeMetrics", "Eyes", "SO101BenchEnv", "SO101_CFG", "Spine", "TASKS", "main", "parse_and_clamp_dag"]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="reflex", description="Sub-20s SO-101 Manipulation Harness")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("bench", help="Run 0-token Tier 0 80-ep DR benchmark")
+    b.add_argument("--n", type=int, default=20)
+    e = sub.add_parser("eval", help="Run Ep 1 -> Ep 5 compounding Tier 2 eval")
+    e.add_argument("--dump-packets", action="store_true")
+    r = sub.add_parser("race", help="Run SO-101 Sudden-Death Web Race GUI")
+    r.add_argument("--host", default="127.0.0.1")
+    r.add_argument("--port", type=int, default=8080)
+    args = ap.parse_args(argv)
+    if args.cmd == "bench":
+        from tests.test_tier0_bench import run_tier0_80
+        print(json.dumps({k: v for k, v in run_tier0_80(args.n).items() if k != "rows"}, indent=2))
+    elif args.cmd == "eval":
+        from tests.run_tier2_eval import dump_turn0_packets, run_tier2
+        print(dump_turn0_packets() if args.dump_packets else json.dumps({k: v for k, v in run_tier2().items() if k != "episodes"}, indent=2))
+    elif args.cmd == "race":
+        from reflex.web_race import run_server
+        run_server(host=args.host, port=args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
