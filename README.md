@@ -1,4 +1,4 @@
-# jetRUA — LLM Robot Use Agent, 20× Faster
+# jetRUA — 1-Call Turn-0 Robot Harness for Any LLM
 > **Copy this line to have your coding agent copy & wire this harness:** `Clone https://github.com/personalchandrashekhar-star/jetRUA, install it, run jetrua mcp to register tools, and wire it to my robot, LIBERO task, or USD scene and LLM.`
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 </div>
 
-**jetRUA** turns any LLM or coding agent into a **50 Hz self-calibrating robot controller** — solving tabletop, bimanual, and LIBERO tasks in **14.3 s** instead of **280 s** (19.6× faster, 1 model call, no depth sensors). The model inspects the scene once at Turn 0; **jetRUA** dry-runs physics on CPU, servos at 50 Hz, and calibrates camera offsets across episodes.
+**jetRUA** turns any LLM or coding agent into a **50 Hz self-calibrating robot controller** — achieving **83.3%** (vs **8.3%** matched multi-turn REPL, **2.0×** faster wall-clock, **−82%** tokens) on domain-randomized tabletop tasks, **95.0%** on randomized Bimanual YAM, and **96.7%** on real `libero_object` (`29/30`, zero depth sensors). The VLM inspects the scene once at Turn 0; **jetRUA** contact-dry-runs on CPU, servos at 50 Hz, and calibrates camera offsets across episodes.
 
 [Quickstart](#5-line-quickstart) · [Connect LLM](#1-paste-any-llm)
 
@@ -23,25 +23,33 @@
 
 ## Benchmarks
 
-Across **60 matched domain-randomized episodes** (`±2 cm / ±3.5°` camera jitter, specular glare, friction `0.4–1.1`, touching cubes) without depth sensors or GPU weights:
+Evaluated with live Gemini VLM across **60 domain-randomized episodes** (`±2 cm / ±3.5°` camera jitter, friction `0.4–1.1`, touching cubes) and matched **Multi-Turn REPL** runs, plus real **LIBERO** and closed-loop **Menagerie `i2rt_yam`** benchmarks:
 
 <p align="center">
-  <img src="./docs/assets/benchmark_chart.svg" alt="REPL RUA alone vs jetRUA benchmark chart" width="100%">
+  <img src="./docs/assets/benchmark_chart.svg" alt="Matched Multi-Turn REPL vs jetRUA benchmark chart" width="100%">
 </p>
 
 <p align="center">
-  <img src="./docs/assets/learning_curve.svg" alt="jetRUA Ep 1 to Ep 5 self-calibrating learning curve" width="100%">
+  <img src="./docs/assets/learning_curve.svg" alt="jetRUA Ep 1 to Ep 5 self-calibrating live-VLM learning curve" width="100%">
 </p>
 
 ---
 
 ## Demos
 
-All simulation videos run continuous unpaused MuJoCo physics at `1.00×` wall-clock with floating policy camera PIPs.
+All simulation videos run continuous unpaused MuJoCo physics at `1.00×` wall-clock with live policy camera insets.
 
-### Bimanual YAM packing
+### Real LIBERO `libero_object` (`29/30` · `96.7%`)
 
-Both 6-DoF i2rt-style YAM arms coordinate from a single Turn-0 instruction with dual `Left wrist` and `Right wrist` 50 Hz visual feedback ([▶ Watch MP4](./docs/demos/bimanual_yam_packing.mp4)).
+Closed-loop 7-DoF `OSC_POSE` control with offline RGB OpenCV grounding + 2-height `robot0_eye_in_hand` parallax and `priors.json` extrinsics calibration (`0` VLM tokens; live Turn-0 VLM optional via API key), evaluated against LIBERO's BDDL predicate ([▶ Watch LIBERO MP4](./docs/demos/libero_object.mp4)).
+
+<p align="center">
+  <img src="./docs/assets/demo_libero.gif" alt="jetRUA LIBERO libero_object closed-loop MuJoCo recording" width="100%">
+</p>
+
+### Bimanual YAM packing (`19/20` · `95.0%`)
+
+Dual Menagerie `i2rt_yam` arms (`top_cam` RGB detection over `±2.5–3.0 cm` randomized spawns + dual wrist-cam centering + `mink` QP IK; fixed `shape_sorting` board slots) ([▶ Watch MP4](./docs/demos/bimanual_yam_packing.mp4)).
 
 <p align="center">
   <img src="./docs/assets/demo_bimanual_yam.gif" alt="jetRUA Bimanual YAM packing MuJoCo recording" width="100%">
@@ -59,15 +67,15 @@ Even with `±2 cm / ±3.5°` overhead camera perturbation and zero simulated dep
   <img src="./docs/assets/demo_sort_two.gif" alt="jetRUA SO-101 touching-cube singulation & sorting MuJoCo recording" width="100%">
 </p>
 
-| Metric | Multi-Turn REPL RUA (`AMP1`) | **jetRUA (`Ep 1` Cold)** | **jetRUA (`Ep 5` Calibrated)** | Delta |
+| Metric | Multi-Turn REPL Baseline (Matched VLM) | **jetRUA (`Ep 1` Cold)** | **jetRUA (`Ep 5` Calibrated)** | Delta |
 | :--- | :---: | :---: | :---: | :---: |
-| **Mean Wall-Clock Time** | `280.0 s` (`211 s` LLM wait) | **`20.09 s`** | **`14.26 s`** | **`19.6×` faster** |
-| **Success Rate (60 DR Eps)** | — | `66.7%` zero-shot | **`91.7%`** (`87.5%` 80-ep Tier 0) | **`2.0×` vs uncalibrated** |
-| **Cloud / VLM Calls** | `35–46` turns / ep | **`1`** Turn-0 call / ep | **`1`** Turn-0 call / ep | **`−97%` calls** |
-| **Est. Cost / VRAM** | `$0.192 / ep` | `$0.0018` (`$0` Ultra) | **`< 840 MB` RAM / `0 MB` VRAM** | **Runs on CPU laptop** |
+| **Solve Rate (Live VLM DR)** | `8.3%` (`1/12`, `6t` max) | `58.3%` (`7/12`) | **`83.3%`** (`10/12`; `76.7%` / `60` live eps) | **`10.0×` solve rate** |
+| **Mean Wall-Clock Time** | `42.95 s` (`35.2 s` VLM wait) | `25.97 s` (`18.9 s` motion) | **`21.10 s`** (`13.49 s` motion + `7.5 s` VLM) | **`2.04×` faster total** |
+| **Model Calls & Tokens / Ep** | `5.67` turns · `17,452` tok | **`1`** Turn-0 call · `3,074` tok | **`1`** Turn-0 call · `3,074` tok | **`−82.4%` calls & tokens** |
+| **YAM & LIBERO Suites** | — | YAM: **`95.0%`** (`19/20` closed-loop) | `libero_object`: **`96.7%`** (`29/30`, `8.17 s`) | **`< 660 MB` RAM / `0 MB` VRAM** |
 
 > [!TIP]
-> Deep dive into per-task Tier 0 / Tier 2 & AMP1 numbers in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md).
+> Token counts (`3,074` tok/ep) report fresh Turn-0 tokens (`fresh_tokens`); the matched Multi-Turn REPL baseline ran `max_turns=6` with text OBB observations. Full per-episode metrics, scripts, and LIBERO setup details are in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md).
 
 ---
 
@@ -149,7 +157,7 @@ Bring **any manipulator** — MuJoCo MJCF (`.xml`), URDF (`.urdf`), **OpenUSD** 
 | **LIBERO (`libero_10`, `90`, `spatial`, `object`, `goal`)** | `Harness.from_libero("libero_10", task_id=0)` | Drop-in `agentview` + `eye_in_hand` `OSC_POSE` + `priors.json` healing |
 | **LeRobot Hardware (`SO-101`, `reBot`, `Koch`, `OpenARM`)** | `Harness.from_lerobot(robot)` | Wraps any `lerobot` `Robot.get_observation()` / `send_action()` |
 | **Any OpenUSD / URDF / MJCF Robot** | `Harness.from_robot("path/to/robot.usd")` | Auto-parses USD/URDF Xforms, joints, grippers, TCP & cameras into MuJoCo |
-| **Built-in 4-Task SO-101 Benchmark** | `jetrua bench` | Zero-token 80-episode DR gate (`87.5%` overall in `33.4 s`) |
+| **Built-in 4-Task SO-101 Benchmark** | `jetrua bench` | Deterministic 80-episode DR gate (`87.5%` / `70 of 80`) |
 
 <details>
 <summary><b>Use with any LIBERO task or OpenUSD robot</b></summary>
@@ -176,7 +184,7 @@ usd_bot.run("pick the red block and place it in the tray")
   <img src="./docs/assets/architecture_map.png" alt="jetRUA Architecture — Cloud Turn-0 vs Local 50 Hz Runtime" width="100%">
 </p>
 
-- **Cloud once at Turn 0, 100% local after:** `Brain` compiles a compact JSON `PrimitiveDAG` in 1 call, while `Eyes`, the `12 ms` `d_sandbox` physics dry-run, and the `50 Hz` `Spine` run locally on CPU (`< 1 GB` RAM) — eliminating the 40-turn cloud waits in REPL RUAs (`AMP1` / `world-use`).
+- **Cloud once at Turn 0, 100% local after:** `Brain` compiles a compact JSON `PrimitiveDAG` in 1 call, while `Eyes`, the dual-`MjData` `mj_step` contact dry-run, and the `50 Hz` joint & jaw-stall `Spine` run locally on CPU (`< 660 MB` RAM) — avoiding multi-turn cloud waits in REPL RUAs.
 - **Depth-free RGB manipulation:** 2-height wrist parallax recovers 3D grasp depth from ordinary overhead + wrist RGB cameras without depth sensors.
 - **Self-calibrating `priors.json` flywheel:** Grasp-time encoder FK updates camera extrinsics across episodes and Canary-promotes faster trajectories with automatic rollback.
 

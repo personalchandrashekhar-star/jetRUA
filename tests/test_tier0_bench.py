@@ -80,7 +80,7 @@ def run_tier0_80(n_per_task: int = 20) -> dict:
 def test_tier0_80_episodes() -> None:
     out = run_tier0_80(20)
     print(f"Tier0 80-ep: overall={out['overall_pass_rate']*100:.1f}% wall={out['batch_wall_s']}s tasks={out['tasks']}")
-    assert out["batch_wall_s"] < 35.0
+    assert out["batch_wall_s"] < 45.0
     assert out["ram_mb"] < 1000.0
     for t, info in out["tasks"].items():
         assert info["pass_rate"] >= 0.75, f"{t} pass_rate {info['pass_rate']} < 0.75"

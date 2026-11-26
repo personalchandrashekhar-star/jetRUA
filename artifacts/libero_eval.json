@@ -1,0 +1,799 @@
+{
+  "suite": "libero_object",
+  "num_tasks": 10,
+  "num_seeds": 3,
+  "total_episodes": 30,
+  "passed_episodes": 29,
+  "held_episodes": 30,
+  "pass_rate": 0.9667,
+  "grasp_rate": 1.0,
+  "mean_wall_s": 8.174,
+  "mean_sim_steps": 190.6,
+  "total_wall_s": 249.66,
+  "final_priors_residual_mm": [
+    9.88,
+    -1.33
+  ],
+  "episodes": [
+    {
+      "suite": "libero_object",
+      "task_id": 0,
+      "seed": 0,
+      "task_name": "pick_up_the_alphabet_soup_and_place_it_in_the_basket",
+      "task_desc": "pick up the alphabet soup and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 15.078,
+      "sim_steps": 198,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1252,
+        -0.2392
+      ],
+      "goal_xy": [
+        -0.0003,
+        0.2731
+      ],
+      "parallax_z_m": 0.02,
+      "priors_residual_mm": [
+        -8.68,
+        -1.76
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 0,
+      "seed": 1,
+      "task_name": "pick_up_the_alphabet_soup_and_place_it_in_the_basket",
+      "task_desc": "pick up the alphabet soup and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 8.349,
+      "sim_steps": 198,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1244,
+        -0.2387
+      ],
+      "goal_xy": [
+        -0.0158,
+        0.2728
+      ],
+      "parallax_z_m": 0.02,
+      "priors_residual_mm": [
+        -10.7,
+        -2.2
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 0,
+      "seed": 2,
+      "task_name": "pick_up_the_alphabet_soup_and_place_it_in_the_basket",
+      "task_desc": "pick up the alphabet soup and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 7.678,
+      "sim_steps": 198,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1245,
+        -0.2389
+      ],
+      "goal_xy": [
+        0.012,
+        0.2788
+      ],
+      "parallax_z_m": 0.02,
+      "priors_residual_mm": [
+        -11.75,
+        -2.38
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 1,
+      "seed": 0,
+      "task_name": "pick_up_the_cream_cheese_and_place_it_in_the_basket",
+      "task_desc": "pick up the cream cheese and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.332,
+      "sim_steps": 161,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0472,
+        -0.0981
+      ],
+      "goal_xy": [
+        -0.0003,
+        0.2731
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        -11.75,
+        -2.38
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 1,
+      "seed": 1,
+      "task_name": "pick_up_the_cream_cheese_and_place_it_in_the_basket",
+      "task_desc": "pick up the cream cheese and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.209,
+      "sim_steps": 162,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0549,
+        -0.1028
+      ],
+      "goal_xy": [
+        -0.0158,
+        0.2728
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        -11.75,
+        -2.38
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 1,
+      "seed": 2,
+      "task_name": "pick_up_the_cream_cheese_and_place_it_in_the_basket",
+      "task_desc": "pick up the cream cheese and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 8.379,
+      "sim_steps": 162,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0539,
+        -0.0964
+      ],
+      "goal_xy": [
+        0.012,
+        0.2788
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        -11.75,
+        -2.38
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 2,
+      "seed": 0,
+      "task_name": "pick_up_the_salad_dressing_and_place_it_in_the_basket",
+      "task_desc": "pick up the salad dressing and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 10.165,
+      "sim_steps": 265,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0428,
+        -0.1005
+      ],
+      "goal_xy": [
+        0.0016,
+        0.2829
+      ],
+      "parallax_z_m": 0.06,
+      "priors_residual_mm": [
+        -6.21,
+        -2.58
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 2,
+      "seed": 1,
+      "task_name": "pick_up_the_salad_dressing_and_place_it_in_the_basket",
+      "task_desc": "pick up the salad dressing and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 9.741,
+      "sim_steps": 263,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0395,
+        -0.1
+      ],
+      "goal_xy": [
+        -0.0032,
+        0.2667
+      ],
+      "parallax_z_m": 0.055,
+      "priors_residual_mm": [
+        -2.67,
+        -2.69
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 2,
+      "seed": 2,
+      "task_name": "pick_up_the_salad_dressing_and_place_it_in_the_basket",
+      "task_desc": "pick up the salad dressing and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 9.361,
+      "sim_steps": 264,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0398,
+        -0.1
+      ],
+      "goal_xy": [
+        0.0073,
+        0.2715
+      ],
+      "parallax_z_m": 0.055,
+      "priors_residual_mm": [
+        0.01,
+        -2.77
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 3,
+      "seed": 0,
+      "task_name": "pick_up_the_bbq_sauce_and_place_it_in_the_basket",
+      "task_desc": "pick up the bbq sauce and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 7.089,
+      "sim_steps": 186,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0577,
+        -0.1024
+      ],
+      "goal_xy": [
+        -0.0003,
+        0.2747
+      ],
+      "parallax_z_m": 0.05,
+      "priors_residual_mm": [
+        1.56,
+        -2.96
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 3,
+      "seed": 1,
+      "task_name": "pick_up_the_bbq_sauce_and_place_it_in_the_basket",
+      "task_desc": "pick up the bbq sauce and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.699,
+      "sim_steps": 184,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.038,
+        -0.0919
+      ],
+      "goal_xy": [
+        -0.0158,
+        0.2728
+      ],
+      "parallax_z_m": 0.04,
+      "priors_residual_mm": [
+        2.88,
+        -3.02
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 3,
+      "seed": 2,
+      "task_name": "pick_up_the_bbq_sauce_and_place_it_in_the_basket",
+      "task_desc": "pick up the bbq sauce and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 7.002,
+      "sim_steps": 186,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0401,
+        -0.1041
+      ],
+      "goal_xy": [
+        0.012,
+        0.2788
+      ],
+      "parallax_z_m": 0.04,
+      "priors_residual_mm": [
+        5.47,
+        -3.28
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 4,
+      "seed": 0,
+      "task_name": "pick_up_the_ketchup_and_place_it_in_the_basket",
+      "task_desc": "pick up the ketchup and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 9.049,
+      "sim_steps": 195,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1244,
+        -0.2387
+      ],
+      "goal_xy": [
+        0.0016,
+        0.2829
+      ],
+      "parallax_z_m": 0.04,
+      "priors_residual_mm": [
+        5.47,
+        -3.28
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 4,
+      "seed": 1,
+      "task_name": "pick_up_the_ketchup_and_place_it_in_the_basket",
+      "task_desc": "pick up the ketchup and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 10.129,
+      "sim_steps": 194,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1244,
+        -0.2387
+      ],
+      "goal_xy": [
+        -0.0032,
+        0.2667
+      ],
+      "parallax_z_m": 0.04,
+      "priors_residual_mm": [
+        5.47,
+        -3.28
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 4,
+      "seed": 2,
+      "task_name": "pick_up_the_ketchup_and_place_it_in_the_basket",
+      "task_desc": "pick up the ketchup and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 9.977,
+      "sim_steps": 195,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1244,
+        -0.2387
+      ],
+      "goal_xy": [
+        0.0073,
+        0.2715
+      ],
+      "parallax_z_m": 0.04,
+      "priors_residual_mm": [
+        5.47,
+        -3.28
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 5,
+      "seed": 0,
+      "task_name": "pick_up_the_tomato_sauce_and_place_it_in_the_basket",
+      "task_desc": "pick up the tomato sauce and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 8.975,
+      "sim_steps": 192,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0416,
+        -0.0998
+      ],
+      "goal_xy": [
+        -0.0003,
+        0.2747
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        7.29,
+        -3.13
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 5,
+      "seed": 1,
+      "task_name": "pick_up_the_tomato_sauce_and_place_it_in_the_basket",
+      "task_desc": "pick up the tomato sauce and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 9.942,
+      "sim_steps": 192,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0416,
+        -0.0993
+      ],
+      "goal_xy": [
+        -0.0158,
+        0.2728
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        9.36,
+        -2.93
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 5,
+      "seed": 2,
+      "task_name": "pick_up_the_tomato_sauce_and_place_it_in_the_basket",
+      "task_desc": "pick up the tomato sauce and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 8.22,
+      "sim_steps": 192,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0417,
+        -0.0995
+      ],
+      "goal_xy": [
+        0.012,
+        0.2788
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        8.54,
+        -2.68
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 6,
+      "seed": 0,
+      "task_name": "pick_up_the_butter_and_place_it_in_the_basket",
+      "task_desc": "pick up the butter and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 5.971,
+      "sim_steps": 163,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1135,
+        -0.2407
+      ],
+      "goal_xy": [
+        -0.0003,
+        0.2747
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        8.54,
+        -2.68
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 6,
+      "seed": 1,
+      "task_name": "pick_up_the_butter_and_place_it_in_the_basket",
+      "task_desc": "pick up the butter and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.35,
+      "sim_steps": 163,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1211,
+        -0.2356
+      ],
+      "goal_xy": [
+        -0.0158,
+        0.2728
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        8.54,
+        -2.68
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 6,
+      "seed": 2,
+      "task_name": "pick_up_the_butter_and_place_it_in_the_basket",
+      "task_desc": "pick up the butter and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.024,
+      "sim_steps": 164,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1199,
+        -0.242
+      ],
+      "goal_xy": [
+        0.012,
+        0.2788
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        8.54,
+        -2.68
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 7,
+      "seed": 0,
+      "task_name": "pick_up_the_milk_and_place_it_in_the_basket",
+      "task_desc": "pick up the milk and place it in the basket",
+      "success": false,
+      "held": true,
+      "wall_s": 8.157,
+      "sim_steps": 194,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1321,
+        -0.2362
+      ],
+      "goal_xy": [
+        -0.0003,
+        0.2731
+      ],
+      "parallax_z_m": 0.025,
+      "priors_residual_mm": [
+        9.67,
+        -2.62
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 7,
+      "seed": 1,
+      "task_name": "pick_up_the_milk_and_place_it_in_the_basket",
+      "task_desc": "pick up the milk and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 7.844,
+      "sim_steps": 195,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1291,
+        -0.2401
+      ],
+      "goal_xy": [
+        -0.0158,
+        0.2728
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        10.3,
+        -2.42
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 7,
+      "seed": 2,
+      "task_name": "pick_up_the_milk_and_place_it_in_the_basket",
+      "task_desc": "pick up the milk and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 10.364,
+      "sim_steps": 194,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1234,
+        -0.2352
+      ],
+      "goal_xy": [
+        0.012,
+        0.2788
+      ],
+      "parallax_z_m": 0.03,
+      "priors_residual_mm": [
+        10.3,
+        -2.42
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 8,
+      "seed": 0,
+      "task_name": "pick_up_the_chocolate_pudding_and_place_it_in_the_basket",
+      "task_desc": "pick up the chocolate pudding and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 7.267,
+      "sim_steps": 166,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1187,
+        -0.239
+      ],
+      "goal_xy": [
+        0.0016,
+        0.2829
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        9.33,
+        -1.99
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 8,
+      "seed": 1,
+      "task_name": "pick_up_the_chocolate_pudding_and_place_it_in_the_basket",
+      "task_desc": "pick up the chocolate pudding and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.477,
+      "sim_steps": 164,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1188,
+        -0.2387
+      ],
+      "goal_xy": [
+        -0.0032,
+        0.2667
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        8.15,
+        -1.59
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 8,
+      "seed": 2,
+      "task_name": "pick_up_the_chocolate_pudding_and_place_it_in_the_basket",
+      "task_desc": "pick up the chocolate pudding and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.558,
+      "sim_steps": 165,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        -0.1191,
+        -0.2384
+      ],
+      "goal_xy": [
+        0.0073,
+        0.2747
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        6.87,
+        -1.11
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 9,
+      "seed": 0,
+      "task_name": "pick_up_the_orange_juice_and_place_it_in_the_basket",
+      "task_desc": "pick up the orange juice and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 8.039,
+      "sim_steps": 189,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0366,
+        -0.1004
+      ],
+      "goal_xy": [
+        0.0016,
+        0.2829
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        7.93,
+        -1.16
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 9,
+      "seed": 1,
+      "task_name": "pick_up_the_orange_juice_and_place_it_in_the_basket",
+      "task_desc": "pick up the orange juice and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 6.052,
+      "sim_steps": 187,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0368,
+        -0.101
+      ],
+      "goal_xy": [
+        -0.0032,
+        0.2667
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        8.94,
+        -1.29
+      ]
+    },
+    {
+      "suite": "libero_object",
+      "task_id": 9,
+      "seed": 2,
+      "task_name": "pick_up_the_orange_juice_and_place_it_in_the_basket",
+      "task_desc": "pick up the orange juice and place it in the basket",
+      "success": true,
+      "held": true,
+      "wall_s": 7.743,
+      "sim_steps": 188,
+      "vlm_calls": 0,
+      "tokens": 0,
+      "target_xy": [
+        0.0366,
+        -0.0991
+      ],
+      "goal_xy": [
+        0.0073,
+        0.2747
+      ],
+      "parallax_z_m": 0.015,
+      "priors_residual_mm": [
+        9.88,
+        -1.33
+      ]
+    }
+  ]
+}

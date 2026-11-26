@@ -15,3 +15,5 @@ CONTEXT.md
 STATE.json
 artifacts/status.log
 artifacts/solo_priors.json
+.libero-venv
+.libero-venv/

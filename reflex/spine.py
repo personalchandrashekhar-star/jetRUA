@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
-import mujoco, numpy as np
+import time, mujoco, numpy as np
 
 from reflex.sim_bench import HOME_DEG
 
@@ -95,32 +95,33 @@ class Spine:
         u_r = np.array([target_xyz[0] / r_xy, target_xyz[1] / r_xy, 0.0])
         d_app = np.cos(pitch) * u_r + np.array([0.0, 0.0, np.sin(pitch)])
         d_app /= np.linalg.norm(d_app)
-        y_cand = [((yaw + np.pi / 4) % (np.pi / 2)) - np.pi / 4] if wrap_mod90 else [yaw]
-        if wrap_mod90:
-            y_cand.append(y_cand[0] + np.pi / 2)
+        y0 = ((yaw + np.pi / 4) % (np.pi / 2)) - np.pi / 4
+        y_cand = [y0, y0 + np.pi / 2] if wrap_mod90 else [yaw]
         pan_a = float(np.arctan2(target_xyz[1], target_xyz[0])) if self.cfg.is_linear_jaw else -float(np.arctan2(target_xyz[1], target_xyz[0]))
         seeds = [base_seed, np.array([pan_a, -0.5, 0.5, 1.2, 0.0, 0.0][: self.n_arm]),
                  np.array([pan_a, 0.9, 1.0, -0.4, 0.0, 0.0][: self.n_arm]) if self.cfg.is_linear_jaw else np.array([pan_a, 0.2, 0.2, 1.1, 0.0][: self.n_arm])]
         best_q, best_err = base_seed.copy(), 1e9
         jacp, jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
+        _c3 = lambda a, b: np.array([a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]])
+        self._sync_sandbox(np.append(base_seed, self.jaw_lo))
         for y_tgt in y_cand:
             z_tgt = np.array([np.cos(y_tgt), np.sin(y_tgt), 0.0])
             for sd in seeds:
                 q = np.clip(sd.copy(), self.arm_lo, self.arm_hi)
                 for _ in range(52):
-                    self._sync_sandbox(np.append(q, self.jaw_lo))
+                    self.d_sandbox.qpos[self.qadr] = np.append(q, self.jaw_lo); mujoco.mj_kinematics(self.m, self.d_sandbox); mujoco.mj_comPos(self.m, self.d_sandbox)
                     pos, rot = self.d_sandbox.site_xpos[self.site_id], self.d_sandbox.site_xmat[self.site_id].reshape(3, 3)
                     e_pos = target_xyz - pos
                     cur_app = self.cfg.approach_sign * rot[:, self.cfg.approach_axis]
-                    e_tilt = np.cross(cur_app, d_app)
-                    e_yaw = float(np.dot(np.cross(rot[:, self.cfg.jaw_axis], z_tgt), d_app)) * d_app
+                    e_tilt = _c3(cur_app, d_app)
+                    e_yaw = float(np.dot(_c3(rot[:, self.cfg.jaw_axis], z_tgt), d_app)) * d_app
                     if np.linalg.norm(e_pos) < 0.0012 and np.linalg.norm(e_tilt) < 0.03:
                         break
                     mujoco.mj_jacSite(self.m, self.d_sandbox, jacp, jacr, self.site_id)
                     J = np.vstack([jacp[:, self.vadr[: self.n_arm]], 0.12 * jacr[:, self.vadr[: self.n_arm]]])
                     dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), np.concatenate([e_pos, 0.10 * e_tilt + 0.12 * e_yaw]))
                     q = np.clip(q + np.clip(dq, -0.25, 0.25), self.arm_lo, self.arm_hi)
-                self._sync_sandbox(np.append(q, self.jaw_lo))
+                self.d_sandbox.qpos[self.qadr] = np.append(q, self.jaw_lo); mujoco.mj_kinematics(self.m, self.d_sandbox)
                 pos_err = float(np.linalg.norm(target_xyz - self.d_sandbox.site_xpos[self.site_id]))
                 if pos_err < best_err:
                     best_err, best_q = pos_err, q.copy()
@@ -131,6 +132,20 @@ class Spine:
     def _preflight_12ms(self, q_target: np.ndarray, jaw_ctrl: float) -> bool:
         self._sync_sandbox(np.append(q_target, jaw_ctrl))
         return float(self.d_sandbox.site_xpos[self.site_id, 2]) >= 0.005
+
+    def dryrun_waypoints(self, q_waypoints: list[np.ndarray], substeps: int = 8) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        self.d_sandbox.qpos[:], self.d_sandbox.qvel[:], self.d_sandbox.ctrl[:] = self.d_real.qpos[:], getattr(self.d_real, "qvel", 0.0), self.d_real.ctrl[:]
+        init_xy = {qa: self.d_sandbox.qpos[qa : qa + 2].copy() for qa in self._sandbox_free_qadr if abs(self.d_sandbox.qpos[qa]) < 1.0 and abs(self.d_sandbox.qpos[qa + 1]) < 1.0}
+        for q_wp in q_waypoints:
+            q_arr = np.asarray(q_wp, dtype=np.float64)
+            self.d_sandbox.ctrl[self.act_ids[: min(len(q_arr), len(self.act_ids))]] = q_arr[: len(self.act_ids)]
+            mujoco.mj_step(self.m, self.d_sandbox, nstep=substeps)
+        finite = bool(np.all(np.isfinite(self.d_sandbox.qpos)))
+        max_disturb_m = max((float(np.linalg.norm(self.d_sandbox.qpos[qa : qa + 2] - xy0)) for qa, xy0 in init_xy.items()), default=0.0) if finite else 9.99
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        self._sync_sandbox()
+        return {"ok": finite, "safe": finite and max_disturb_m < 0.05, "wall_ms": round(wall_ms, 2), "max_disturb_m": round(max_disturb_m, 4)}
 
     def move_to_joints(self, q_arm: np.ndarray, jaw_val: float, speed: float | None = None) -> None:
         spd = self.cruise_speed if speed is None else speed
@@ -176,18 +191,24 @@ class Spine:
             xyz = eyes.refine_hover_xyz_parallax(self, target_hint, xyz, mode=parallax_mode)
             self.move_tcp(np.array([xyz[0], xyz[1], max(xyz[2] + 0.065, 0.09)]), yaw, jaw_val=self.cfg.jaw_max)
         z_grasp = float(np.clip(xyz[2], 0.016, 0.09))
-        yaw_use = 0.0 if xyz[0] < 0.165 else yaw
-        q_pre, _ = self.solve_ik(np.array([xyz[0], xyz[1], z_grasp]), yaw_use)
-        _, r_pre = self.fk_tcp(np.append(q_pre, self.jaw_lo))
-        jaw_vec = r_pre[:2, self.cfg.jaw_axis]
-        g_xy = xyz[:2] - self.cfg.open_jaw_offset_m * jaw_vec
-        g_xy[0] = max(0.150, float(g_xy[0]))
-        for dz, sp in ((0.065, None), (0.030, 0.11), (0.0, 0.08)):
-            self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), yaw_use, jaw_val=self.cfg.jaw_max, speed=sp)
-        held, stalled = self.grasp_until_stall()
-        self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), yaw_use, jaw_val=self.cfg.jaw_min, speed=0.14)
-        held = self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta)
+        def _descend_grasp(p_xyz: np.ndarray, y_use: float, dz_hi: float) -> tuple[bool, float]:
+            q_pre, _ = self.solve_ik(p_xyz, y_use)
+            _, r_pre = self.fk_tcp(np.append(q_pre, self.jaw_lo))
+            g_xy = p_xyz[:2] - self.cfg.open_jaw_offset_m * r_pre[:2, self.cfg.jaw_axis]
+            g_xy[0] = max(0.150, float(g_xy[0]))
+            if dz_hi == 0.065:
+                q_hi, _ = self.solve_ik(np.array([g_xy[0], g_xy[1], z_grasp + 0.065]), y_use, q_seed=q_pre)
+                q_gr, _ = self.solve_ik(np.array([g_xy[0], g_xy[1], z_grasp]), y_use, q_seed=q_pre)
+                dr = self.dryrun_waypoints([q_hi, q_gr], substeps=6)
+                if not dr["safe"]:
+                    dz_hi = 0.090; self.grasp_history.append({"dryrun_unsafe": True, **dr})
+            for dz, sp in ((dz_hi, None), (0.030, 0.11), (0.0, 0.08)):
+                self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp)
+            _, stalled = self.grasp_until_stall()
+            self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14)
+            return self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta), stalled
 
+        held, stalled = _descend_grasp(np.array([xyz[0], xyz[1], z_grasp]), 0.0 if xyz[0] < 0.165 else yaw, 0.065)
         if not held and eyes is not None:
             self.move_tcp(np.array([max(0.15, xyz[0]), float(np.clip(xyz[1] + 0.035, -0.14, 0.14)), 0.120]), 0.0, jaw_val=self.cfg.jaw_max)
             fix_xyz = eyes.locate_in_wrist(self, target_hint, approx_z=z_grasp + 0.010)
@@ -196,16 +217,7 @@ class Spine:
                 fix_xyz = eyes.locate_in_wrist(self, target_hint, approx_z=z_grasp + 0.010)
             if fix_xyz is not None:
                 xyz = np.array([fix_xyz[0], fix_xyz[1], z_grasp])
-            yaw_retry = 0.0 if xyz[0] < 0.165 else yaw
-            q_pre, _ = self.solve_ik(xyz, yaw_retry)
-            _, r_pre = self.fk_tcp(np.append(q_pre, self.jaw_lo))
-            g_xy = xyz[:2] - self.cfg.open_jaw_offset_m * r_pre[:2, self.cfg.jaw_axis]
-            g_xy[0] = max(0.150, float(g_xy[0]))
-            for dz, sp in ((0.060, None), (0.030, 0.11), (0.0, 0.08)):
-                self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), yaw_retry, jaw_val=self.cfg.jaw_max, speed=sp)
-            held, stalled = self.grasp_until_stall()
-            self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), yaw_retry, jaw_val=self.cfg.jaw_min, speed=0.14)
-            held = self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta)
+            held, stalled = _descend_grasp(xyz, 0.0 if xyz[0] < 0.165 else yaw, 0.060)
 
         fk_pos, _ = self.fk_tcp(self.d_real.qpos[self.qadr])
         self.grasp_history.append({"held": bool(held), "stalled": float(stalled), "raw_xy": raw_xy.tolist(), "fk_xy": [float(xyz[0]), float(xyz[1])], "tcp_z": float(fk_pos[2])})
@@ -225,10 +237,8 @@ class Spine:
                 self.move_tcp(np.array([xyz[0], xyz[1], z_wp]), yaw, jaw_val=self.cfg.jaw_min, speed=0.07)
         q_arm, j_start = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_value()
         j_rel = min(self.cfg.jaw_max, j_start + (0.015 if self.cfg.is_linear_jaw else 14.0))
-        for t in range(10):
-            self.env.step_ctrl(np.append(q_arm, self.jaw_to_ctrl(j_start + (j_rel - j_start) * (t + 1) / 10)))
-        for _ in range(4):
-            self.env.step_ctrl(np.append(q_arm, self.jaw_to_ctrl(j_rel)))
+        for t in range(1, 15):
+            self.env.step_ctrl(np.append(q_arm, self.jaw_to_ctrl(j_start + (j_rel - j_start) * min(t / 10, 1.0))))
         self.move_tcp(np.array([xyz[0], xyz[1], 0.115]), yaw, jaw_val=self.cfg.jaw_max)
 
     def sweep(self, start_xyz: np.ndarray, goal_xyz: np.ndarray, eyes: Any = None, target_hint: str | None = None) -> None:

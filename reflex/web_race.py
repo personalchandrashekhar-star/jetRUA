@@ -21,7 +21,7 @@ from reflex.brain import REFLEX_ROBOT_MODEL, AgyNeonStream, Brain, find_agy_bin,
 from reflex.eyes import Eyes
 from reflex.sim_bench import HOME_DEG, SO101BenchEnv, TASKS, query_memory_mb
 from reflex.spine import Spine
-from tests.mock_neon import mock_neon_plan
+from jetrua.mock_oracle import mock_neon_plan
 
 ROOT = Path(__file__).resolve().parent.parent
 

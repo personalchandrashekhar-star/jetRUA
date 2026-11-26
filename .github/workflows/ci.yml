@@ -14,6 +14,6 @@ jobs:
           python-version: "3.12"
       - run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libosmesa6-dev libgl1
-          pip install -e . pytest mujoco numpy opencv-python-headless scipy psutil aiohttp pillow imageio-ffmpeg
+          pip install -e ".[usd]" pytest
       - run: |
           MUJOCO_GL=osmesa pytest tests/test_tier1_fuzz.py tests/test_universal.py tests/test_web_race.py -q

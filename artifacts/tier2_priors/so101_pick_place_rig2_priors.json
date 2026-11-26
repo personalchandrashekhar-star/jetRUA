@@ -2,45 +2,45 @@
   "version": 1,
   "active": {
     "cam_xy_residual_m": [
-      0.0147,
-      0.0005
+      0.0261,
+      -0.0091
     ],
     "cruise_speed_mps": 0.155,
     "parallax_mode": "single_flyby",
     "episodes_calibrated": 3,
-    "residual_std_m": 0.01386,
+    "residual_std_m": 0.00823,
     "residual_history": [
       [
-        0.0029,
-        0.0156
+        0.0354,
+        -0.0136
       ],
       [
-        0.0171,
-        -0.008
+        0.017,
+        -0.0081
       ],
       [
-        0.0241,
-        -0.0061
+        0.026,
+        -0.0055
       ]
     ]
   },
   "last_good_snapshot": {
     "cam_xy_residual_m": [
-      0.01,
-      0.0038
+      0.0262,
+      -0.0109
     ],
     "cruise_speed_mps": 0.082,
     "parallax_mode": "two_stop",
     "episodes_calibrated": 2,
-    "residual_std_m": 0.01378,
+    "residual_std_m": 0.00958,
     "residual_history": [
       [
-        0.0029,
-        0.0156
+        0.0354,
+        -0.0136
       ],
       [
-        0.0171,
-        -0.008
+        0.017,
+        -0.0081
       ]
     ]
   },

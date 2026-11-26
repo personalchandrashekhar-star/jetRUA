@@ -131,7 +131,7 @@ def build_diagram() -> Path:
     _arrow(d, [(548, 1009), (620, 1009)], fill=(166, 78, 12), width=4)
     _badge(d, 624, 978, 88, 62, "Δxy", (245, 190, 118), (188, 104, 18), INK, f_h2)
     d.text((730, 984), "Camera residual", fill=INK, font=f_sb)
-    d.text((730, 1012), "mean ±0.8 mm", fill=MUT, font=f_s)
+    d.text((730, 1012), "FK − OBB rolling avg", fill=MUT, font=f_s)
 
     # Canary row
     d.rounded_rectangle([86, 1084, 948, 1228], radius=14, fill=(255, 251, 245), outline=(230, 166, 98), width=2)
@@ -139,8 +139,8 @@ def build_diagram() -> Path:
     _badge(d, 112, 1152, 240, 54, "two_stop (Ep 1)", (255, 255, 255), (180, 184, 192), INK, f_sb)
     _arrow(d, [(358, 1179), (446, 1179)], fill=(180, 100, 20), width=4)
     _badge(d, 452, 1152, 260, 54, "single_flyby (Ep 5)", (209, 250, 229), (16, 185, 129), (6, 95, 70), f_sb)
-    d.text((734, 1154), "Ep1: 67% (20.1s)", fill=MUT, font=f_s)
-    d.text((734, 1182), "Ep5: 92% (14.3s)", fill=(6, 95, 70), font=f_sb)
+    d.text((734, 1154), "Ep1: 58% (26.0s)", fill=MUT, font=f_s)
+    d.text((734, 1182), "Ep5: 83% (21.1s)", fill=(6, 95, 70), font=f_sb)
 
     # Bottom caption in Memory box
     d.rounded_rectangle([86, 1262, 948, 1410], radius=14, fill=(247, 234, 218), outline=(224, 162, 96), width=2)
@@ -188,10 +188,10 @@ def build_diagram() -> Path:
 
     # Stacked local stages (matching SANA hybrid block visual cadence)
     layers = [
-        ("d_sandbox Dual-MjData Dry-Run (12 ms)", "Verify collision-free IK reachability locally before moving", False),
+        ("d_sandbox Contact Dry-Run (< 2 ms)", "Steps real mj_step on d_sandbox to guard collisions pre-grasp", False),
         ("2-Height Wrist RGB Parallax (Eyes)", "Baseline Δz wrist triangulation -> recovers 3D Z without depth", False),
         ("6-DoF QP / Damped-LS IK Solver", "MinK / MuJoCo damped-LS over Menagerie, LIBERO & OpenUSD", False),
-        ("50 Hz Visual Servo & Jaw-Stall Spine", "Continuous contact-reactive grasp & singulate control loop", True),
+        ("50 Hz Joint & Jaw-Stall Spine", "Continuous contact-reactive grasp & singulate control loop", True),
     ]
     ly = 632
     for title, sub, highlight in layers:
@@ -213,14 +213,14 @@ def build_diagram() -> Path:
     d.text((1174, 1188), "Episode Execution Timeline (Zero Mid-Episode Cloud Freeze)", fill=INK, font=f_sb)
     _badge(d, 1174, 1236, 178, 56, "t=0: 1 VLM", (238, 242, 255), (79, 70, 229), (49, 46, 129), f_sb)
     _arrow(d, [(1356, 1264), (1398, 1264)], fill=INK, width=3, head=12)
-    _badge(d, 1402, 1236, 118, 56, "12ms twin", (255, 255, 255), (107, 114, 128), INK, f_s)
+    _badge(d, 1402, 1236, 118, 56, "mj_step twin", (255, 255, 255), (107, 114, 128), INK, f_s)
     _arrow(d, [(1524, 1264), (1564, 1264)], fill=(5, 150, 105), width=3, head=12)
     for k in range(4):
         _badge(d, 1568 + k * 58, 1236, 52, 56, "50Hz", (209, 250, 229), (5, 150, 105), (6, 95, 70), _font(15, True))
     d.line([(1174, 1326), (1794, 1326)], fill=(180, 188, 178), width=2)
     d.text((1174, 1344), "0.0 s", fill=MUT, font=f_s)
-    d.text((1396, 1344), "0.012 s", fill=MUT, font=f_s)
-    d.text((1686, 1344), "14.3 s done", fill=(6, 95, 70), font=f_sb)
+    d.text((1396, 1344), "7.5 s VLM", fill=MUT, font=f_s)
+    d.text((1686, 1344), "21.1 s done", fill=(6, 95, 70), font=f_sb)
 
     # ==========================================================
     # RIGHT COLUMN: Closed-Loop Outputs + RUA Diff + Legend
@@ -265,17 +265,17 @@ def build_diagram() -> Path:
 
     # Other RUAs card
     d.rounded_rectangle([2006, 610, 2712, 804], radius=16, fill=(254, 242, 242), outline=(220, 38, 38), width=2)
-    d.text((2034, 632), "Multi-Turn REPL RUAs (e.g. AMP1 / world-use)", fill=(153, 27, 27), font=f_h3)
-    d.text((2034, 676), "Obs → Cloud VLM → Python REPL → Freeze × 40 turns", fill=INK, font=f_b)
-    d.text((2034, 718), "• 280.0 s wall-clock (211 s idle waiting on Cloud API)", fill=MUT, font=f_s)
-    d.text((2034, 750), "• 45% uncalibrated solve · ~$0.19 / ep · breaks offline", fill=MUT, font=f_s)
+    d.text((2034, 632), "Matched Multi-Turn REPL RUA (Same VLM)", fill=(153, 27, 27), font=f_h3)
+    d.text((2034, 676), "Obs → Cloud VLM → Move → Repeat (5.67 turns/ep)", fill=INK, font=f_b)
+    d.text((2034, 718), "• 8.3% solved (1/12) · 42.95 s wall (35.2 s VLM wait)", fill=MUT, font=f_s)
+    d.text((2034, 750), "• 17,452 tok/ep · 4.7× slower cloud wait per episode", fill=MUT, font=f_s)
 
     # jetRUA card
     d.rounded_rectangle([2006, 830, 2712, 1024], radius=16, fill=(236, 253, 245), outline=(5, 150, 105), width=3)
     d.text((2034, 852), "jetRUA (Turn-0 Compiler + 50 Hz Local Spine)", fill=(6, 95, 70), font=f_h3)
-    d.text((2034, 896), "1 Turn-0 DAG + 12 ms CPU twin + 50 Hz visual servo", fill=INK, font=f_b)
-    d.text((2034, 938), "• 14.3 s wall-clock (19.6× faster · −97% model calls)", fill=(6, 95, 70), font=f_sb)
-    d.text((2034, 970), "• 91.7% calibrated solve · $0.0018 / ep (or $0 plan)", fill=(6, 95, 70), font=f_sb)
+    d.text((2034, 896), "1 Turn-0 DAG + contact dry-run + 50 Hz local control", fill=INK, font=f_b)
+    d.text((2034, 938), "• 83.3% Ep 5 solved (10.0× higher · 21.10 s total wall)", fill=(6, 95, 70), font=f_sb)
+    d.text((2034, 970), "• 3,074 tok/ep (−82%) · 95% YAM · 96.7% LIBERO", fill=(6, 95, 70), font=f_sb)
 
     # 3. Bottom Right Legend
     d.rounded_rectangle([1972, 1102, 2746, 1446], radius=20, fill=(235, 236, 232), outline=(170, 174, 182), width=3)

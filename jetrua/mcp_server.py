@@ -57,11 +57,18 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
             payload = {"obbs": obbs}
         elif name == "jetrua_dryrun_12ms":
             env = SO101BenchEnv("so101_pick_place")
-            sp = Spine(env)
-            q, err = sp.solve_ik(np.asarray(args["xyz"], dtype=np.float64), float(args.get("yaw", 0.0)))
-            safe = sp._preflight_12ms(q, sp.jaw_lo)
-            env.close()
-            payload = {"reachable": bool(safe and err < 0.01), "safe_above_table": safe, "ik_err_mm": round(err * 1000.0, 2)}
+            try:
+                env.reset(seed=int(args.get("seed", 0)))
+                sp = Spine(env)
+                xyz, yaw = np.asarray(args["xyz"], dtype=np.float64), float(args.get("yaw", 0.0))
+                q_hi, _ = sp.solve_ik(xyz + np.array([0.0, 0.0, 0.065]), yaw)
+                q, err = sp.solve_ik(xyz, yaw)
+                safe_table = sp._preflight_12ms(q, sp.jaw_lo)
+                dr = sp.dryrun_waypoints([np.append(q_hi, sp.jaw_lo), np.append(q, sp.jaw_lo)])
+                payload = {"reachable": bool(safe_table and dr["safe"] and err < 0.01), "safe_above_table": safe_table,
+                           "ik_err_mm": round(err * 1000.0, 2), "safe": dr["safe"], "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
+            finally:
+                env.close()
         elif name == "jetrua_run_task":
             h = Harness.from_robot(args["robot"])
             r = h.run(args.get("instruction", "so101_pick_place"), seed=int(args.get("seed", 0)))

@@ -1,4 +1,4 @@
-"""jetRUA: LLM Robot Use Agent, 20x Faster — Universal LeRobot-style SDK & Harness."""
+"""jetRUA: 1-Call Turn-0 Robot Harness for Any LLM — Universal SDK."""
 from __future__ import annotations
 
 from jetrua.llm import active_config, connect

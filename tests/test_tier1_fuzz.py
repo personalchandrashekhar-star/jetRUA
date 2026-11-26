@@ -33,7 +33,7 @@ def test_canary_promotion_and_rollback(tmp_path: Path) -> None:
     assert brain.priors["active"]["parallax_mode"] == "two_stop"
     assert brain.priors["canary"]["promoted"] is False
 
-    # Ep 1 valid grasp promotes Canary to single_flyby + 0.25 m/s
+    # Ep 1 valid grasp promotes Canary to single_flyby + 0.155 m/s
     brain.submit_episode_async(
         True,
         {"misses": 0, "grasp_history": [{"held": True, "raw_xy": [0.24, 0.02], "fk_xy": [0.22, 0.01]}]},

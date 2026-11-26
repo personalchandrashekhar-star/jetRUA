@@ -14,7 +14,7 @@ __all__ = ["Brain", "EpisodeMetrics", "Eyes", "SO101BenchEnv", "SO101_CFG", "Spi
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="jetrua", description="jetRUA: LLM Robot Use Agent, 20x Faster")
+    ap = argparse.ArgumentParser(prog="jetrua", description="jetRUA: 1-Call Turn-0 Robot Harness for Any LLM")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("info", help="Print installed embodiments, LIBERO/USD & active 1-paste LLM")
     a_cmd = sub.add_parser("auth", help="Configure any LLM from 1 pasted API key or URL")

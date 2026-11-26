@@ -65,7 +65,7 @@ def test_solo_studio_http_and_ws_stream(tmp_path: Path) -> None:
             txt = await r.text()
             assert "Gemini Ultra" in txt and "Auto Ep 1-&gt;5" in txt or "Auto Ep 1->5" in txt
 
-            c = await client.post("/api/control", json={"action": "set_cfg", "task": "so101_stack_cubes", "model": "gemini-4-neon-low"})
+            c = await client.post("/api/control", json={"action": "set_cfg", "task": "so101_stack_cubes", "model": "gemini-2.5-flash"})
             assert c.status == 200 and (await c.json())["task"] == "so101_stack_cubes"
 
             ws = await client.ws_connect("/ws")

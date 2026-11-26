@@ -138,6 +138,11 @@ def parse_and_clamp_dag(
             data = {"task": task_fallback, "steps": []}
     obb_list = json.loads(obbs) if isinstance(obbs, str) else (obbs or [])
     id_map = {str(o.get("id")): ("bin" if (o.get("k") or o.get("kind")) == "bin" else (o.get("c") or o.get("color"))) for o in obb_list}
+    kind_by_tgt: dict[str, str] = {}
+    for o in obb_list:
+        c, k = str(o.get("c") or o.get("color") or ""), str(o.get("k") or o.get("kind") or "")
+        if k == "bin": kind_by_tgt["bin"] = "bin"
+        if c: kind_by_tgt[c] = "zone" if (k == "zone" or kind_by_tgt.get(c) == "zone") else k
     task = str(data.get("task") or task_fallback)
     raw_steps = data.get("steps") if isinstance(data.get("steps"), list) else data.get("dag")
     steps_out: list[dict[str, Any]] = []
@@ -151,11 +156,12 @@ def parse_and_clamp_dag(
             clean["target"] = id_map[str(clean["target"])]
         if op == "pick":
             clean["parallax"] = True if "parallax" not in st else bool(st["parallax"])
-        elif op == "place" and task == "so101_pick_place":
-            clean["xyz"][2] = round(max(float(clean["xyz"][2]), 0.036), 4)
-        elif op == "place" and task == "so101_stack_cubes":
-            clean["xyz"][2] = round(max(float(clean["xyz"][2]), 0.052), 4)
-            clean.setdefault("stack_align", True); clean.setdefault("align_target", "blue")
+        elif op == "place":
+            tgt = str(clean.get("target") or ""); tk = kind_by_tgt.get(tgt, "")
+            if tgt == "bin" or tk == "bin": clean["xyz"][2] = round(max(float(clean["xyz"][2]), 0.036), 4)
+            elif tk == "cube" or st.get("stack_align"):
+                clean["xyz"][2] = round(max(float(clean["xyz"][2]), 0.052), 4)
+                clean["stack_align"], clean["align_target"] = True, clean.get("align_target") or tgt or "blue"
         elif op == "sweep" and "goal_xyz" not in clean and obb_list:
             yg = next((o for o in obb_list if (o.get("c") or o.get("color")) == "yellow"), None)
             gg = next((o for o in obb_list if (o.get("c") or o.get("color")) == "green"), None)
@@ -182,9 +188,7 @@ def load_priors(path: Path) -> dict[str, Any]:
 
 def save_priors(path: Path, priors: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(priors, indent=2) + "\n")
-    tmp.replace(path)
+    tmp = path.with_suffix(".tmp"); tmp.write_text(json.dumps(priors, indent=2) + "\n"); tmp.replace(path)
 
 
 class Brain:
@@ -265,6 +269,5 @@ class Brain:
         th.start(); self._threads.append(th)
 
     def flush_watchdog(self) -> None:
-        for th in self._threads:
-            th.join(timeout=2.0)
+        [th.join(timeout=2.0) for th in self._threads]
         self._threads.clear()

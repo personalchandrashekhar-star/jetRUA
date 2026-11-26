@@ -1,0 +1,184 @@
+{
+  "benchmark": "bimanual_yam_closed_loop_rgb_mink",
+  "total_passed": 19,
+  "total_episodes": 20,
+  "overall_pass_rate": 0.95,
+  "tasks": {
+    "packing": {
+      "passed": 10,
+      "total": 10,
+      "pass_rate": 1.0,
+      "mean_sim_motion_s": 5.16,
+      "mean_wall_s": 0.797
+    },
+    "shape_sorting": {
+      "passed": 9,
+      "total": 10,
+      "pass_rate": 0.9,
+      "mean_sim_motion_s": 5.16,
+      "mean_wall_s": 0.917
+    }
+  },
+  "episodes": [
+    {
+      "task": "packing",
+      "seed": 0,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.983,
+      "details": "pb=[0.184, 0.02, 0.028] pc=[0.213, -0.039, 0.024]"
+    },
+    {
+      "task": "packing",
+      "seed": 1,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.638,
+      "details": "pb=[0.208, 0.038, 0.054] pc=[0.206, -0.044, 0.024]"
+    },
+    {
+      "task": "packing",
+      "seed": 2,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.759,
+      "details": "pb=[0.202, 0.043, 0.028] pc=[0.226, -0.037, 0.023]"
+    },
+    {
+      "task": "packing",
+      "seed": 3,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.763,
+      "details": "pb=[0.203, 0.044, 0.028] pc=[0.224, -0.038, 0.023]"
+    },
+    {
+      "task": "packing",
+      "seed": 4,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.614,
+      "details": "pb=[0.192, 0.021, 0.028] pc=[0.208, -0.04, 0.041]"
+    },
+    {
+      "task": "packing",
+      "seed": 5,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.643,
+      "details": "pb=[0.206, 0.038, 0.054] pc=[0.198, -0.035, 0.024]"
+    },
+    {
+      "task": "packing",
+      "seed": 6,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.763,
+      "details": "pb=[0.187, 0.01, 0.028] pc=[0.217, -0.047, 0.024]"
+    },
+    {
+      "task": "packing",
+      "seed": 7,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.911,
+      "details": "pb=[0.198, 0.021, 0.032] pc=[0.218, -0.041, 0.038]"
+    },
+    {
+      "task": "packing",
+      "seed": 8,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.731,
+      "details": "pb=[0.208, 0.037, 0.054] pc=[0.198, -0.041, 0.024]"
+    },
+    {
+      "task": "packing",
+      "seed": 9,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 1.161,
+      "details": "pb=[0.186, 0.027, 0.028] pc=[0.205, -0.044, 0.024]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 0,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 1.485,
+      "details": "dc=0.032 dg=0.037 sc=[0.162, 0.08, 0.037] sg=[0.17, -0.082, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 1,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.795,
+      "details": "dc=0.033 dg=0.035 sc=[0.163, 0.081, 0.037] sg=[0.165, -0.082, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 2,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.757,
+      "details": "dc=0.023 dg=0.041 sc=[0.147, 0.068, 0.037] sg=[0.177, -0.084, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 3,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.754,
+      "details": "dc=0.017 dg=0.043 sc=[0.147, 0.062, 0.037] sg=[0.181, -0.084, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 4,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.746,
+      "details": "dc=0.026 dg=0.038 sc=[0.158, 0.074, 0.037] sg=[0.174, -0.083, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 5,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.693,
+      "details": "dc=0.029 dg=0.037 sc=[0.161, 0.077, 0.037] sg=[0.167, -0.083, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 6,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.808,
+      "details": "dc=0.028 dg=0.039 sc=[0.156, 0.075, 0.037] sg=[0.173, -0.084, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 7,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 0.778,
+      "details": "dc=0.025 dg=0.038 sc=[0.158, 0.073, 0.037] sg=[0.172, -0.084, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 8,
+      "success": true,
+      "sim_motion_s": 5.16,
+      "wall_s": 1.314,
+      "details": "dc=0.025 dg=0.038 sc=[0.16, 0.073, 0.037] sg=[0.171, -0.084, 0.037]"
+    },
+    {
+      "task": "shape_sorting",
+      "seed": 9,
+      "success": false,
+      "sim_motion_s": 5.16,
+      "wall_s": 1.044,
+      "details": "dc=0.090 dg=0.038 sc=[0.075, 0.083, 0.013] sg=[0.169, -0.084, 0.037]"
+    }
+  ]
+}

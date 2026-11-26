@@ -1,0 +1,1926 @@
+{
+  "total_episodes": 12,
+  "passed_episodes": 1,
+  "pass_rate": 0.083,
+  "mean_turns": 5.67,
+  "mean_vlm_wall_s": 35.19,
+  "mean_sim_motion_s": 7.76,
+  "mean_total_wall_s": 42.95,
+  "mean_tokens": 17451.8,
+  "total_tokens": 209422,
+  "bench_wall_s": 267.99,
+  "per_task": {
+    "so101_pick_place": {
+      "episodes": 3,
+      "passed": 0,
+      "pass_rate": 0.0,
+      "mean_turns": 6.0,
+      "mean_vlm_wall_s": 38.8,
+      "mean_sim_motion_s": 7.57,
+      "mean_total_wall_s": 46.36,
+      "mean_tokens": 18167.7
+    },
+    "so101_stack_cubes": {
+      "episodes": 3,
+      "passed": 0,
+      "pass_rate": 0.0,
+      "mean_turns": 6.0,
+      "mean_vlm_wall_s": 34.43,
+      "mean_sim_motion_s": 7.24,
+      "mean_total_wall_s": 41.67,
+      "mean_tokens": 17906.7
+    },
+    "so101_sort_two": {
+      "episodes": 3,
+      "passed": 0,
+      "pass_rate": 0.0,
+      "mean_turns": 6.0,
+      "mean_vlm_wall_s": 35.34,
+      "mean_sim_motion_s": 8.37,
+      "mean_total_wall_s": 43.71,
+      "mean_tokens": 19220.0
+    },
+    "so101_push_sweep": {
+      "episodes": 3,
+      "passed": 1,
+      "pass_rate": 0.333,
+      "mean_turns": 4.67,
+      "mean_vlm_wall_s": 32.18,
+      "mean_sim_motion_s": 7.87,
+      "mean_total_wall_s": 40.05,
+      "mean_tokens": 14513.0
+    }
+  },
+  "episodes": [
+    {
+      "task": "so101_pick_place",
+      "seed": 0,
+      "rig_seed": 100,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 37.02,
+      "sim_motion_s": 7.64,
+      "total_wall_s": 44.66,
+      "tokens": 18096,
+      "msg": "cube_to_bin_xy=0.095 z=0.017",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 6.68,
+          "tokens": 2670,
+          "action": {
+            "move_xyz": [
+              0.1934,
+              -0.0628,
+              0.018
+            ],
+            "yaw": -0.528,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1933,
+            -0.0624,
+            0.0179
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.162 z=0.017"
+        },
+        {
+          "turn": 2,
+          "dt_s": 7.429,
+          "tokens": 3196,
+          "action": {
+            "move_xyz": [
+              0.1793,
+              -0.043,
+              0.06
+            ],
+            "yaw": -0.343,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1792,
+            -0.0428,
+            0.0599
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.162 z=0.017"
+        },
+        {
+          "turn": 3,
+          "dt_s": 6.904,
+          "tokens": 2846,
+          "action": {
+            "move_xyz": [
+              0.1764,
+              -0.0484,
+              0.018
+            ],
+            "yaw": -0.588,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2,
+            -0.0562,
+            0.0395
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.163 z=0.023"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.007,
+          "tokens": 3117,
+          "action": {
+            "move_xyz": [
+              0.1893,
+              -0.0506,
+              0.06
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1886,
+            -0.0508,
+            0.0596
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.157 z=0.017"
+        },
+        {
+          "turn": 5,
+          "dt_s": 4.808,
+          "tokens": 3189,
+          "action": {
+            "move_xyz": [
+              0.1733,
+              -0.0469,
+              0.018
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1727,
+            -0.0464,
+            0.0183
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.157 z=0.017"
+        },
+        {
+          "turn": 6,
+          "dt_s": 5.189,
+          "tokens": 3078,
+          "action": {
+            "move_xyz": [
+              0.2133,
+              0.1063,
+              0.11
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2139,
+            0.1052,
+            0.1097
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.095 z=0.017"
+        }
+      ]
+    },
+    {
+      "task": "so101_pick_place",
+      "seed": 1,
+      "rig_seed": 100,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 36.71,
+      "sim_motion_s": 7.22,
+      "total_wall_s": 43.93,
+      "tokens": 18079,
+      "msg": "cube_to_bin_xy=0.198 z=0.017",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 5.541,
+          "tokens": 2605,
+          "action": {
+            "move_xyz": [
+              0.2638,
+              -0.118,
+              0.018
+            ],
+            "yaw": -0.091,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2634,
+            -0.1177,
+            0.0176
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.198 z=0.017"
+        },
+        {
+          "turn": 2,
+          "dt_s": 7.013,
+          "tokens": 3197,
+          "action": {
+            "move_xyz": [
+              0.2633,
+              -0.1245,
+              0.06
+            ],
+            "yaw": -0.13,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2631,
+            -0.1242,
+            0.0595
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.198 z=0.017"
+        },
+        {
+          "turn": 3,
+          "dt_s": 8.756,
+          "tokens": 2835,
+          "action": {
+            "move_xyz": [
+              0.2624,
+              -0.1341,
+              0.018
+            ],
+            "yaw": -0.105,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2621,
+            -0.1338,
+            0.0175
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.198 z=0.017"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.093,
+          "tokens": 3081,
+          "action": {
+            "move_xyz": [
+              0.2622,
+              -0.145,
+              0.05
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2619,
+            -0.1447,
+            0.0494
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.198 z=0.017"
+        },
+        {
+          "turn": 5,
+          "dt_s": 5.654,
+          "tokens": 3235,
+          "action": {
+            "move_xyz": [
+              0.2639,
+              -0.1158,
+              0.018
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2636,
+            -0.1155,
+            0.0176
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.198 z=0.017"
+        },
+        {
+          "turn": 6,
+          "dt_s": 3.649,
+          "tokens": 3126,
+          "action": {
+            "move_xyz": [
+              0.2635,
+              -0.1169,
+              0.11
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2638,
+            -0.1162,
+            0.1096
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.198 z=0.017"
+        }
+      ]
+    },
+    {
+      "task": "so101_pick_place",
+      "seed": 2,
+      "rig_seed": 100,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 42.66,
+      "sim_motion_s": 7.84,
+      "total_wall_s": 50.5,
+      "tokens": 18328,
+      "msg": "cube_to_bin_xy=0.175 z=0.017",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 6.619,
+          "tokens": 2700,
+          "action": {
+            "move_xyz": [
+              0.2518,
+              -0.1029,
+              0.018
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.251,
+            -0.1027,
+            0.0176
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.189 z=0.017"
+        },
+        {
+          "turn": 2,
+          "dt_s": 8.447,
+          "tokens": 2972,
+          "action": {
+            "move_xyz": [
+              0.2526,
+              -0.1069,
+              0.055
+            ],
+            "yaw": -1.373,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2524,
+            -0.1066,
+            0.0545
+          ],
+          "jaw_after": 56.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.189 z=0.017"
+        },
+        {
+          "turn": 3,
+          "dt_s": 10.444,
+          "tokens": 3098,
+          "action": {
+            "move_xyz": [
+              0.2517,
+              -0.103,
+              0.018
+            ],
+            "yaw": -1.373,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2514,
+            -0.1028,
+            0.0176
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.189 z=0.017"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.688,
+          "tokens": 3254,
+          "action": {
+            "move_xyz": [
+              0.235,
+              -0.103,
+              0.05
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2348,
+            -0.1028,
+            0.0497
+          ],
+          "jaw_after": 56.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.189 z=0.017"
+        },
+        {
+          "turn": 5,
+          "dt_s": 5.239,
+          "tokens": 3202,
+          "action": {
+            "move_xyz": [
+              0.235,
+              -0.103,
+              0.018
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2348,
+            -0.1028,
+            0.0177
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.189 z=0.017"
+        },
+        {
+          "turn": 6,
+          "dt_s": 5.223,
+          "tokens": 3102,
+          "action": {
+            "move_xyz": [
+              0.2205,
+              0.0896,
+              0.11
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2209,
+            0.0886,
+            0.1097
+          ],
+          "jaw_after": 56.0,
+          "held": false,
+          "ok": false,
+          "msg": "cube_to_bin_xy=0.175 z=0.017"
+        }
+      ]
+    },
+    {
+      "task": "so101_stack_cubes",
+      "seed": 0,
+      "rig_seed": 101,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 29.28,
+      "sim_motion_s": 6.84,
+      "total_wall_s": 36.12,
+      "tokens": 17185,
+      "msg": "stack_xy_err=0.178 r_z=0.017",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 4.942,
+          "tokens": 2581,
+          "action": {
+            "move_xyz": [
+              0.1596,
+              -0.0253,
+              0.018
+            ],
+            "yaw": -1.052,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1806,
+            -0.0307,
+            0.0384
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.153 r_z=0.018"
+        },
+        {
+          "turn": 2,
+          "dt_s": 5.119,
+          "tokens": 2814,
+          "action": {
+            "move_xyz": [
+              0.14,
+              -0.0374,
+              0.06
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1403,
+            -0.0369,
+            0.06
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.158 r_z=0.017"
+        },
+        {
+          "turn": 3,
+          "dt_s": 4.49,
+          "tokens": 2927,
+          "action": {
+            "move_xyz": [
+              0.125,
+              -0.0358,
+              0.018
+            ],
+            "yaw": -1.249,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1464,
+            -0.0473,
+            0.0558
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.158 r_z=0.017"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.467,
+          "tokens": 2940,
+          "action": {
+            "move_xyz": [
+              0.16,
+              -0.025,
+              0.05
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1595,
+            -0.0255,
+            0.0496
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.158 r_z=0.017"
+        },
+        {
+          "turn": 5,
+          "dt_s": 4.542,
+          "tokens": 2966,
+          "action": {
+            "move_xyz": [
+              0.14,
+              -0.0402,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1437,
+            -0.0413,
+            0.0238
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.178 r_z=0.017"
+        },
+        {
+          "turn": 6,
+          "dt_s": 3.719,
+          "tokens": 2957,
+          "action": {
+            "move_xyz": [
+              0.16,
+              -0.04,
+              0.11
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1605,
+            -0.0384,
+            0.1099
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.178 r_z=0.017"
+        }
+      ]
+    },
+    {
+      "task": "so101_stack_cubes",
+      "seed": 1,
+      "rig_seed": 101,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 34.51,
+      "sim_motion_s": 7.02,
+      "total_wall_s": 41.53,
+      "tokens": 18220,
+      "msg": "stack_xy_err=0.145 r_z=0.017",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 4.58,
+          "tokens": 2653,
+          "action": {
+            "move_xyz": [
+              0.2245,
+              -0.0708,
+              0.018
+            ],
+            "yaw": -0.62,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2254,
+            -0.071,
+            0.0186
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.136 r_z=0.035"
+        },
+        {
+          "turn": 2,
+          "dt_s": 9.442,
+          "tokens": 3269,
+          "action": {
+            "move_xyz": [
+              0.2095,
+              -0.078,
+              0.06
+            ],
+            "yaw": -0.684,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2091,
+            -0.0777,
+            0.0598
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.154 r_z=0.017"
+        },
+        {
+          "turn": 3,
+          "dt_s": 4.6,
+          "tokens": 2929,
+          "action": {
+            "move_xyz": [
+              0.2133,
+              -0.0839,
+              0.018
+            ],
+            "yaw": -0.343,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2146,
+            -0.0844,
+            0.0189
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.147 r_z=0.025"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.086,
+          "tokens": 3082,
+          "action": {
+            "move_xyz": [
+              0.1992,
+              -0.0824,
+              0.06
+            ],
+            "yaw": -0.409,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1985,
+            -0.0819,
+            0.06
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.148 r_z=0.017"
+        },
+        {
+          "turn": 5,
+          "dt_s": 4.276,
+          "tokens": 3179,
+          "action": {
+            "move_xyz": [
+              0.1926,
+              -0.0669,
+              0.018
+            ],
+            "yaw": -0.615,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1926,
+            -0.0668,
+            0.0185
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.144 r_z=0.017"
+        },
+        {
+          "turn": 6,
+          "dt_s": 5.522,
+          "tokens": 3108,
+          "action": {
+            "move_xyz": [
+              0.1926,
+              -0.0668,
+              0.11
+            ],
+            "yaw": -0.615,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1927,
+            -0.0661,
+            0.1099
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.145 r_z=0.017"
+        }
+      ]
+    },
+    {
+      "task": "so101_stack_cubes",
+      "seed": 2,
+      "rig_seed": 101,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 39.51,
+      "sim_motion_s": 7.86,
+      "total_wall_s": 47.37,
+      "tokens": 18315,
+      "msg": "stack_xy_err=0.109 r_z=0.017",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 4.392,
+          "tokens": 2651,
+          "action": {
+            "move_xyz": [
+              0.2144,
+              -0.0588,
+              0.018
+            ],
+            "yaw": -0.885,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2185,
+            -0.0604,
+            0.0257
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.166 r_z=0.017"
+        },
+        {
+          "turn": 2,
+          "dt_s": 7.268,
+          "tokens": 3214,
+          "action": {
+            "move_xyz": [
+              0.2433,
+              -0.0736,
+              0.07
+            ],
+            "yaw": -0.391,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2431,
+            -0.0734,
+            0.0697
+          ],
+          "jaw_after": 56.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.166 r_z=0.017"
+        },
+        {
+          "turn": 3,
+          "dt_s": 3.012,
+          "tokens": 2883,
+          "action": {
+            "move_xyz": [
+              0.2475,
+              -0.0641,
+              0.018
+            ],
+            "yaw": -0.405,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2472,
+            -0.064,
+            0.0175
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.166 r_z=0.017"
+        },
+        {
+          "turn": 4,
+          "dt_s": 7.73,
+          "tokens": 2986,
+          "action": {
+            "move_xyz": [
+              0.2084,
+              -0.0838,
+              0.06
+            ],
+            "yaw": -0.353,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2083,
+            -0.0835,
+            0.0599
+          ],
+          "jaw_after": 56.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.166 r_z=0.017"
+        },
+        {
+          "turn": 5,
+          "dt_s": 11.012,
+          "tokens": 3300,
+          "action": {
+            "move_xyz": [
+              0.2084,
+              -0.0838,
+              0.018
+            ],
+            "yaw": -0.353,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2231,
+            -0.0909,
+            0.0308
+          ],
+          "jaw_after": 26.8,
+          "held": true,
+          "ok": false,
+          "msg": "stack_xy_err=0.159 r_z=0.016"
+        },
+        {
+          "turn": 6,
+          "dt_s": 6.095,
+          "tokens": 3281,
+          "action": {
+            "move_xyz": [
+              0.1828,
+              0.0786,
+              0.056
+            ],
+            "yaw": -1.414,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1828,
+            0.0783,
+            0.0556
+          ],
+          "jaw_after": 56.0,
+          "held": false,
+          "ok": false,
+          "msg": "stack_xy_err=0.109 r_z=0.017"
+        }
+      ]
+    },
+    {
+      "task": "so101_sort_two",
+      "seed": 0,
+      "rig_seed": 102,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 33.92,
+      "sim_motion_s": 7.56,
+      "total_wall_s": 41.48,
+      "tokens": 19342,
+      "msg": "dr=0.219 db=0.032",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 6.981,
+          "tokens": 3089,
+          "action": {
+            "move_xyz": [
+              0.2556,
+              -0.0501,
+              0.018
+            ],
+            "yaw": -0.996,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2555,
+            -0.0502,
+            0.0182
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.160 db=0.138"
+        },
+        {
+          "turn": 2,
+          "dt_s": 6.291,
+          "tokens": 3364,
+          "action": {
+            "move_xyz": [
+              0.281,
+              -0.01,
+              0.06
+            ],
+            "yaw": -0.983,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2805,
+            -0.01,
+            0.0593
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.149 db=0.138"
+        },
+        {
+          "turn": 3,
+          "dt_s": 5.13,
+          "tokens": 3108,
+          "action": {
+            "move_xyz": [
+              0.275,
+              -0.01,
+              0.018
+            ],
+            "yaw": -0.983,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2757,
+            -0.0099,
+            0.0188
+          ],
+          "jaw_after": 29.1,
+          "held": true,
+          "ok": false,
+          "msg": "dr=0.151 db=0.133"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.09,
+          "tokens": 3077,
+          "action": {
+            "move_xyz": [
+              0.22,
+              -0.125,
+              0.025
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2192,
+            -0.1249,
+            0.0244
+          ],
+          "jaw_after": 57.4,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.232 db=0.012"
+        },
+        {
+          "turn": 5,
+          "dt_s": 5.705,
+          "tokens": 3412,
+          "action": {
+            "move_xyz": [
+              0.1845,
+              -0.1095,
+              0.018
+            ],
+            "yaw": -0.322,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.186,
+            -0.1105,
+            0.0202
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.219 db=0.033"
+        },
+        {
+          "turn": 6,
+          "dt_s": 3.72,
+          "tokens": 3292,
+          "action": {
+            "move_xyz": [
+              0.186,
+              -0.1105,
+              0.11
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.187,
+            -0.1091,
+            0.1098
+          ],
+          "jaw_after": 51.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.219 db=0.032"
+        }
+      ]
+    },
+    {
+      "task": "so101_sort_two",
+      "seed": 1,
+      "rig_seed": 102,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 30.31,
+      "sim_motion_s": 8.2,
+      "total_wall_s": 38.51,
+      "tokens": 18113,
+      "msg": "dr=0.078 db=0.082",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 5.952,
+          "tokens": 3029,
+          "action": {
+            "move_xyz": [
+              0.2386,
+              0.0099,
+              0.018
+            ],
+            "yaw": -1.344,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2396,
+            0.0097,
+            0.0195
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.099 db=0.082"
+        },
+        {
+          "turn": 2,
+          "dt_s": 6.721,
+          "tokens": 2575,
+          "action": {
+            "move_xyz": [
+              0.2205,
+              0.0818,
+              0.06
+            ],
+            "yaw": -1.571,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2203,
+            0.0814,
+            0.0597
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.053 db=0.082"
+        },
+        {
+          "turn": 3,
+          "dt_s": 3.107,
+          "tokens": 3093,
+          "action": {
+            "move_xyz": [
+              0.2205,
+              0.0818,
+              0.018
+            ],
+            "yaw": -1.571,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2362,
+            0.0891,
+            0.0377
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.045 db=0.082"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.308,
+          "tokens": 3139,
+          "action": {
+            "move_xyz": [
+              0.2523,
+              -0.0571,
+              0.06
+            ],
+            "yaw": -1.012,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.252,
+            -0.0576,
+            0.0597
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.078 db=0.082"
+        },
+        {
+          "turn": 5,
+          "dt_s": 4.083,
+          "tokens": 3231,
+          "action": {
+            "move_xyz": [
+              0.2523,
+              -0.0571,
+              0.018
+            ],
+            "yaw": -1.012,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2527,
+            -0.0573,
+            0.0185
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.078 db=0.082"
+        },
+        {
+          "turn": 6,
+          "dt_s": 4.139,
+          "tokens": 3046,
+          "action": {
+            "move_xyz": [
+              0.2461,
+              -0.1424,
+              0.11
+            ],
+            "yaw": -1.012,
+            "jaw": "open",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2466,
+            -0.1415,
+            0.1096
+          ],
+          "jaw_after": 52.2,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.078 db=0.082"
+        }
+      ]
+    },
+    {
+      "task": "so101_sort_two",
+      "seed": 2,
+      "rig_seed": 102,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 41.79,
+      "sim_motion_s": 9.36,
+      "total_wall_s": 51.15,
+      "tokens": 20205,
+      "msg": "dr=0.003 db=0.078",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 6.237,
+          "tokens": 2843,
+          "action": {
+            "move_xyz": [
+              0.2459,
+              0.0003,
+              0.018
+            ],
+            "yaw": -0.833,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2455,
+            0.0004,
+            0.0177
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.111 db=0.110"
+        },
+        {
+          "turn": 2,
+          "dt_s": 5.572,
+          "tokens": 3106,
+          "action": {
+            "move_xyz": [
+              0.15,
+              0.0,
+              0.12
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1681,
+            0.0006,
+            0.1354
+          ],
+          "jaw_after": 56.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.111 db=0.110"
+        },
+        {
+          "turn": 3,
+          "dt_s": 13.197,
+          "tokens": 3664,
+          "action": {
+            "move_xyz": [
+              0.219,
+              0.014,
+              0.018
+            ],
+            "yaw": -0.844,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2186,
+            0.0141,
+            0.0173
+          ],
+          "jaw_after": 29.0,
+          "held": true,
+          "ok": false,
+          "msg": "dr=0.113 db=0.104"
+        },
+        {
+          "turn": 4,
+          "dt_s": 4.656,
+          "tokens": 3893,
+          "action": {
+            "move_xyz": [
+              0.22,
+              0.125,
+              0.025
+            ],
+            "yaw": 0.0,
+            "jaw": "open",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2194,
+            0.1253,
+            0.0247
+          ],
+          "jaw_after": 58.1,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.003 db=0.104"
+        },
+        {
+          "turn": 5,
+          "dt_s": 6.556,
+          "tokens": 3257,
+          "action": {
+            "move_xyz": [
+              0.1794,
+              -0.0288,
+              0.018
+            ],
+            "yaw": -0.814,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1798,
+            -0.0294,
+            0.0182
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.003 db=0.088"
+        },
+        {
+          "turn": 6,
+          "dt_s": 5.569,
+          "tokens": 3442,
+          "action": {
+            "move_xyz": [
+              0.22,
+              -0.125,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2193,
+            -0.1243,
+            0.0195
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dr=0.003 db=0.078"
+        }
+      ]
+    },
+    {
+      "task": "so101_push_sweep",
+      "seed": 0,
+      "rig_seed": 103,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 47.2,
+      "sim_motion_s": 7.96,
+      "total_wall_s": 55.16,
+      "tokens": 18062,
+      "msg": "dy=0.124 max_z=0.022",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 9.005,
+          "tokens": 3087,
+          "action": {
+            "move_xyz": [
+              0.166,
+              -0.072,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1659,
+            -0.0716,
+            0.0195
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.142 max_z=0.017"
+        },
+        {
+          "turn": 2,
+          "dt_s": 6.727,
+          "tokens": 2477,
+          "action": {
+            "move_xyz": [
+              0.19,
+              0.095,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1899,
+            0.0947,
+            0.0198
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.082 max_z=0.022"
+        },
+        {
+          "turn": 3,
+          "dt_s": 9.403,
+          "tokens": 3665,
+          "action": {
+            "move_xyz": [
+              0.26,
+              0.035,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2597,
+            0.035,
+            0.0197
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.119 max_z=0.022"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.402,
+          "tokens": 2441,
+          "action": {
+            "move_xyz": [
+              0.206,
+              -0.008,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2058,
+            -0.0078,
+            0.02
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.140 max_z=0.022"
+        },
+        {
+          "turn": 5,
+          "dt_s": 10.369,
+          "tokens": 3878,
+          "action": {
+            "move_xyz": [
+              0.225,
+              -0.068,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.224,
+            -0.0682,
+            0.0195
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.140 max_z=0.022"
+        },
+        {
+          "turn": 6,
+          "dt_s": 5.291,
+          "tokens": 2514,
+          "action": {
+            "move_xyz": [
+              0.192,
+              0.11,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1916,
+            0.1098,
+            0.0196
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.124 max_z=0.022"
+        }
+      ]
+    },
+    {
+      "task": "so101_push_sweep",
+      "seed": 1,
+      "rig_seed": 103,
+      "success": false,
+      "turns_used": 6,
+      "vlm_wall_s": 36.91,
+      "sim_motion_s": 11.32,
+      "total_wall_s": 48.23,
+      "tokens": 19519,
+      "msg": "dy=0.266 max_z=0.024",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 6.872,
+          "tokens": 3157,
+          "action": {
+            "move_xyz": [
+              0.225,
+              -0.093,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2248,
+            -0.0927,
+            0.0197
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.146 max_z=0.017"
+        },
+        {
+          "turn": 2,
+          "dt_s": 4.37,
+          "tokens": 3205,
+          "action": {
+            "move_xyz": [
+              0.194,
+              0.1,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1939,
+            0.0997,
+            0.0198
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.146 max_z=0.017"
+        },
+        {
+          "turn": 3,
+          "dt_s": 9.432,
+          "tokens": 3348,
+          "action": {
+            "move_xyz": [
+              0.242,
+              -0.1,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2418,
+            -0.0998,
+            0.0197
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.187 max_z=0.020"
+        },
+        {
+          "turn": 4,
+          "dt_s": 6.42,
+          "tokens": 3440,
+          "action": {
+            "move_xyz": [
+              0.219,
+              0.093,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2188,
+            0.0927,
+            0.0197
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.187 max_z=0.020"
+        },
+        {
+          "turn": 5,
+          "dt_s": 5.958,
+          "tokens": 3167,
+          "action": {
+            "move_xyz": [
+              0.275,
+              -0.135,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2749,
+            -0.1348,
+            0.0196
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.266 max_z=0.024"
+        },
+        {
+          "turn": 6,
+          "dt_s": 3.854,
+          "tokens": 3202,
+          "action": {
+            "move_xyz": [
+              0.219,
+              0.093,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": true,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2188,
+            0.0927,
+            0.0198
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.266 max_z=0.024"
+        }
+      ]
+    },
+    {
+      "task": "so101_push_sweep",
+      "seed": 2,
+      "rig_seed": 103,
+      "success": true,
+      "turns_used": 2,
+      "vlm_wall_s": 12.44,
+      "sim_motion_s": 4.32,
+      "total_wall_s": 16.76,
+      "tokens": 5958,
+      "msg": "dy=0.043 max_z=0.020",
+      "trace": [
+        {
+          "turn": 1,
+          "dt_s": 6.016,
+          "tokens": 2956,
+          "action": {
+            "move_xyz": [
+              0.22,
+              -0.09,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.2193,
+            -0.0896,
+            0.0195
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": false,
+          "msg": "dy=0.142 max_z=0.017"
+        },
+        {
+          "turn": 2,
+          "dt_s": 6.429,
+          "tokens": 3002,
+          "action": {
+            "move_xyz": [
+              0.2,
+              0.085,
+              0.02
+            ],
+            "yaw": 0.0,
+            "jaw": "close",
+            "done": false,
+            "parse_ok": true
+          },
+          "tcp_after": [
+            0.1998,
+            0.0847,
+            0.0197
+          ],
+          "jaw_after": 6.0,
+          "held": false,
+          "ok": true,
+          "msg": "dy=0.043 max_z=0.020"
+        }
+      ]
+    }
+  ],
+  "model": "gemini-cli",
+  "vlm_source": "gemini-stream"
+}

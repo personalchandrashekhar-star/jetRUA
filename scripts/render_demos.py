@@ -360,13 +360,13 @@ def render_learning_curve_svg() -> None:
         walls.append(round(sum(e["real_equiv_wall_s"] for e in sub) / len(sub), 2))
         accs.append(round(100.0 * sum(e["success"] for e in sub) / len(sub), 1))
 
-    # Map wall 0..26s -> y 262..78, acc 0..100% -> y 262..78
+    # Map wall 0..30s -> y 262..78, acc 0..100% -> y 262..78
     xs = [85 + i * 78 for i in range(5)]
-    w_pts = " ".join(f"{x},{round(262 - (w / 26.0) * 184, 1)}" for x, w in zip(xs, walls))
+    w_pts = " ".join(f"{x},{round(262 - (w / 30.0) * 184, 1)}" for x, w in zip(xs, walls))
     a_pts = " ".join(f"{525 + i * 78},{round(262 - (a / 100.0) * 184, 1)}" for i, a in enumerate(accs))
     w_dots = "".join(
-        f'<circle cx="{x}" cy="{round(262 - (w/26.0)*184,1)}" r="5" fill="#3b82f6"/>'
-        f'<text x="{x}" y="{round(248 - (w/26.0)*184,1)}" fill="#e5e7eb" font-size="12" font-weight="700" text-anchor="middle">{w:.1f}s</text>'
+        f'<circle cx="{x}" cy="{round(262 - (w/30.0)*184,1)}" r="5" fill="#3b82f6"/>'
+        f'<text x="{x}" y="{round(248 - (w/30.0)*184,1)}" fill="#e5e7eb" font-size="12" font-weight="700" text-anchor="middle">{w:.1f}s</text>'
         f'<text x="{x}" y="284" fill="#9ca3af" font-size="12" text-anchor="middle">Ep {i+1}</text>'
         for i, (x, w) in enumerate(zip(xs, walls))
     )
@@ -378,10 +378,10 @@ def render_learning_curve_svg() -> None:
     )
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 315" width="920" height="315">
   <rect width="920" height="315" rx="12" fill="#0d1117"/>
-  <text x="32" y="32" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16" font-weight="700">Self-Calibrating priors.json Flywheel (60 Episodes Across 3 Randomized Camera Rigs)</text>
+  <text x="32" y="32" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16" font-weight="700">Self-Calibrating priors.json Flywheel (60 Live-VLM Episodes Across 3 Camera Rigs)</text>
   <line x1="65" y1="264" x2="415" y2="264" stroke="#30363d" stroke-width="1.5"/>
   <line x1="505" y1="264" x2="855" y2="264" stroke="#30363d" stroke-width="1.5"/>
-  <text x="65" y="54" fill="#93c5fd" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Mean Episode Wall-Clock Time (seconds)</text>
+  <text x="65" y="54" fill="#93c5fd" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Total Wall-Clock Time (Live VLM + Motion, s)</text>
   <text x="505" y="54" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Episode Success Rate (%) · Depth-Free</text>
   <polyline fill="none" stroke="#3b82f6" stroke-width="3" points="{w_pts}"/>
   <polyline fill="none" stroke="#10b981" stroke-width="3" points="{a_pts}"/>
