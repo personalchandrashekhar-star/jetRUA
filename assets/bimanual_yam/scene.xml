@@ -1,0 +1,159 @@
+<mujoco model="jetrua_bimanual_yam">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" iterations="50" impratio="10"/>
+  <statistic center="0.05 0 0.14" extent="0.9"/>
+  <visual>
+    <global azimuth="180" elevation="-24" offwidth="1280" offheight="800"/>
+    <quality shadowsize="4096" offsamples="4"/>
+    <headlight diffuse="0.18 0.18 0.18" ambient="0.20 0.20 0.20" specular="0.10 0.10 0.10"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.88 0.89 0.91" rgb2="0.72 0.75 0.80" width="256" height="512"/>
+    <texture name="birch" type="2d" builtin="flat" rgb1="0.82 0.70 0.54" width="64" height="64"/>
+    <material name="table_mat" texture="birch" specular="0.12" shininess="0.2"/>
+    <material name="yam_white" rgba="0.94 0.95 0.97 1" specular="0.35" shininess="0.45"/>
+    <material name="yam_black" rgba="0.11 0.12 0.15 1" specular="0.25" shininess="0.3"/>
+    <material name="cardboard" rgba="0.76 0.63 0.46 1" specular="0.05" shininess="0.1"/>
+    <material name="board_white" rgba="0.95 0.95 0.96 1" specular="0.15" shininess="0.2"/>
+    <material name="tray_dark" rgba="0.28 0.29 0.33 1" specular="0.1" shininess="0.15"/>
+    <material name="pastel_blue" rgba="0.42 0.64 0.88 1" specular="0.2" shininess="0.3"/>
+    <material name="pastel_mint" rgba="0.44 0.76 0.58 1" specular="0.2" shininess="0.3"/>
+    <material name="pastel_coral" rgba="0.90 0.45 0.30 1" specular="0.2" shininess="0.3"/>
+    <material name="pastel_gold" rgba="0.93 0.75 0.22 1" specular="0.2" shininess="0.3"/>
+  </asset>
+  <default>
+    <joint damping="1.2" armature="0.02"/>
+    <position kp="60" kv="5"/>
+    <geom contype="1" conaffinity="1" condim="4" friction="0.85 0.02 0.002"/>
+  </default>
+  <worldbody>
+    <light name="key" pos="0.3 -0.5 1.4" dir="-0.25 0.35 -1" directional="true" diffuse="0.68 0.66 0.62" castshadow="true"/>
+    <light name="fill" pos="-0.4 0.5 1.2" dir="0.3 -0.35 -1" directional="true" diffuse="0.30 0.32 0.36" castshadow="false"/>
+    <geom name="table" type="box" size="0.48 0.54 0.02" pos="0.04 0 -0.02" material="table_mat"/>
+    <camera name="persp_cam" pos="0.58 0.0 0.50" xyaxes="0 1 0 -0.58 0 0.814" fovy="54"/>
+    <camera name="top_cam" pos="0.06 0 0.78" xyaxes="0 -1 0 1 0 0" fovy="52"/>
+
+    <!-- LEFT 6-DoF i2rt YAM Arm -->
+    <body name="L_base" pos="0.02 0.27 0.0" quat="0.7071 0 0 -0.7071">
+      <geom type="cylinder" size="0.045 0.032" pos="0 0 0.032" material="yam_black"/>
+      <body name="L_j1" pos="0 0 0.064">
+        <joint name="L_waist" axis="0 0 1" range="-2.8 2.8"/>
+        <geom type="cylinder" size="0.038 0.028" pos="0 0 0.028" material="yam_black"/>
+        <body name="L_j2" pos="0 0 0.056">
+          <joint name="L_shoulder" axis="0 1 0" range="-2.4 2.4"/>
+          <geom type="cylinder" size="0.032 0.032" quat="0.7071 0.7071 0 0" material="yam_black"/>
+          <geom type="box" size="0.024 0.026 0.135" pos="0 0 0.135" material="yam_white"/>
+          <body name="L_j3" pos="0 0 0.265">
+            <joint name="L_elbow" axis="0 1 0" range="-2.6 2.6"/>
+            <geom type="cylinder" size="0.028 0.028" quat="0.7071 0.7071 0 0" material="yam_black"/>
+            <geom type="box" size="0.020 0.022 0.120" pos="0.115 0 0" quat="0.7071 0 0.7071 0" material="yam_white"/>
+            <body name="L_j4" pos="0.230 0 0">
+              <joint name="L_wrist_pitch" axis="0 1 0" range="-2.6 2.6"/>
+              <geom type="cylinder" size="0.022 0.022" quat="0.7071 0.7071 0 0" material="yam_black"/>
+              <geom type="box" size="0.017 0.017 0.018" pos="0.024 0 0" quat="0.7071 0 0.7071 0" material="yam_black"/>
+              <body name="L_j5" pos="0.048 0 0">
+                <joint name="L_wrist_roll" axis="1 0 0" range="-3.1 3.1"/>
+                <geom type="box" size="0.022 0.032 0.016" pos="0.018 0 0" material="yam_black"/>
+                <camera name="left_wrist_cam" pos="0.022 0 0.034" xyaxes="0 -1 0 -0.25 0 0.968" fovy="62"/>
+                <site name="left_tcp" pos="0.072 0 0" size="0.005"/>
+                <body name="L_f1" pos="0.038 0.020 0">
+                  <joint name="L_gripper" type="slide" axis="0 1 0" range="-0.018 0.022"/>
+                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
+                </body>
+                <body name="L_f2" pos="0.038 -0.020 0">
+                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+
+    <!-- RIGHT 6-DoF i2rt YAM Arm -->
+    <body name="R_base" pos="0.02 -0.27 0.0" quat="0.7071 0 0 0.7071">
+      <geom type="cylinder" size="0.045 0.032" pos="0 0 0.032" material="yam_black"/>
+      <body name="R_j1" pos="0 0 0.064">
+        <joint name="R_waist" axis="0 0 1" range="-2.8 2.8"/>
+        <geom type="cylinder" size="0.038 0.028" pos="0 0 0.028" material="yam_black"/>
+        <body name="R_j2" pos="0 0 0.056">
+          <joint name="R_shoulder" axis="0 1 0" range="-2.4 2.4"/>
+          <geom type="cylinder" size="0.032 0.032" quat="0.7071 0.7071 0 0" material="yam_black"/>
+          <geom type="box" size="0.024 0.026 0.135" pos="0 0 0.135" material="yam_white"/>
+          <body name="R_j3" pos="0 0 0.265">
+            <joint name="R_elbow" axis="0 1 0" range="-2.6 2.6"/>
+            <geom type="cylinder" size="0.028 0.028" quat="0.7071 0.7071 0 0" material="yam_black"/>
+            <geom type="box" size="0.020 0.022 0.120" pos="0.115 0 0" quat="0.7071 0 0.7071 0" material="yam_white"/>
+            <body name="R_j4" pos="0.230 0 0">
+              <joint name="R_wrist_pitch" axis="0 1 0" range="-2.6 2.6"/>
+              <geom type="cylinder" size="0.022 0.022" quat="0.7071 0.7071 0 0" material="yam_black"/>
+              <geom type="box" size="0.017 0.017 0.018" pos="0.024 0 0" quat="0.7071 0 0.7071 0" material="yam_black"/>
+              <body name="R_j5" pos="0.048 0 0">
+                <joint name="R_wrist_roll" axis="1 0 0" range="-3.1 3.1"/>
+                <geom type="box" size="0.022 0.032 0.016" pos="0.018 0 0" material="yam_black"/>
+                <camera name="right_wrist_cam" pos="0.022 0 0.034" xyaxes="0 -1 0 -0.25 0 0.968" fovy="62"/>
+                <site name="right_tcp" pos="0.072 0 0" size="0.005"/>
+                <body name="R_f1" pos="0.038 0.020 0">
+                  <joint name="R_gripper" type="slide" axis="0 1 0" range="-0.018 0.022"/>
+                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
+                </body>
+                <body name="R_f2" pos="0.038 -0.020 0">
+                  <geom type="box" size="0.028 0.005 0.009" pos="0.022 0 0" material="yam_black"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+
+    <!-- Task A: Packing Objects -->
+    <body name="pack_box" pos="0.09 0.02 0">
+      <geom size="0.095 0.072 0.003" pos="0 0 0.003" type="box" material="cardboard"/>
+      <geom size="0.004 0.072 0.032" pos="0.091 0 0.032" type="box" material="cardboard"/>
+      <geom size="0.004 0.072 0.032" pos="-0.091 0 0.032" type="box" material="cardboard"/>
+      <geom size="0.095 0.004 0.032" pos="0 0.068 0.032" type="box" material="cardboard"/>
+      <geom size="0.095 0.004 0.032" pos="0 -0.068 0.032" type="box" material="cardboard"/>
+    </body>
+    <body name="pack_a" pos="0.08 0.01 0.024"><freejoint/><geom type="box" size="0.024 0.020 0.018" material="pastel_blue"/></body>
+    <body name="pack_b" pos="-0.04 0.08 0.022"><freejoint/><geom type="box" size="0.022 0.022 0.022" material="pastel_mint"/></body>
+    <body name="pack_c" pos="-0.06 -0.09 0.020"><freejoint/><geom type="box" size="0.024 0.018 0.018" material="pastel_coral"/></body>
+
+    <!-- Task B: Shape Sorting Objects -->
+    <body name="sort_board" pos="0.11 0.0 0">
+      <geom type="box" size="0.095 0.11 0.012" pos="0 0 0.012" material="board_white"/>
+      <geom type="box" size="0.026 0.026 0.001" pos="-0.042 0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
+      <geom type="box" size="0.026 0.026 0.001" pos="0.042 0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
+      <geom type="box" size="0.026 0.026 0.001" pos="-0.042 -0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
+      <geom type="box" size="0.026 0.026 0.001" pos="0.042 -0.048 0.0245" material="tray_dark" contype="0" conaffinity="0"/>
+    </body>
+    <body name="shape_coral" pos="-0.07 0.07 0.014"><freejoint/>
+      <geom type="box" size="0.024 0.009 0.013" pos="0 0 0" material="pastel_coral"/>
+      <geom type="box" size="0.009 0.020 0.013" pos="-0.015 0.011 0" material="pastel_coral"/>
+    </body>
+    <body name="shape_blue" pos="-0.09 0.0 0.014"><freejoint/>
+      <geom type="box" size="0.024 0.009 0.013" pos="0 0 0" material="pastel_blue"/>
+      <geom type="box" size="0.009 0.018 0.013" pos="0 0.012 0" material="pastel_blue"/>
+    </body>
+    <body name="shape_gold" pos="-0.06 -0.07 0.014"><freejoint/>
+      <geom type="box" size="0.018 0.018 0.013" material="pastel_gold"/>
+    </body>
+    <body name="shape_mint" pos="0.152 -0.048 0.037"><freejoint/>
+      <geom type="box" size="0.018 0.018 0.013" material="pastel_mint"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="L_waist" joint="L_waist" ctrlrange="-2.8 2.8"/>
+    <position name="L_shoulder" joint="L_shoulder" ctrlrange="-2.4 2.4"/>
+    <position name="L_elbow" joint="L_elbow" ctrlrange="-2.6 2.6"/>
+    <position name="L_wrist_pitch" joint="L_wrist_pitch" ctrlrange="-2.6 2.6"/>
+    <position name="L_wrist_roll" joint="L_wrist_roll" ctrlrange="-3.1 3.1"/>
+    <position name="L_gripper" joint="L_gripper" ctrlrange="-0.018 0.022"/>
+    <position name="R_waist" joint="R_waist" ctrlrange="-2.8 2.8"/>
+    <position name="R_shoulder" joint="R_shoulder" ctrlrange="-2.4 2.4"/>
+    <position name="R_elbow" joint="R_elbow" ctrlrange="-2.6 2.6"/>
+    <position name="R_wrist_pitch" joint="R_wrist_pitch" ctrlrange="-2.6 2.6"/>
+    <position name="R_wrist_roll" joint="R_wrist_roll" ctrlrange="-3.1 3.1"/>
+    <position name="R_gripper" joint="R_gripper" ctrlrange="-0.018 0.022"/>
+  </actuator>
+</mujoco>

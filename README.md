@@ -1,22 +1,182 @@
-# `jetRUA` — Sub-20s Domain-Randomized SO-101 Manipulation Harness
+# jetRUA — LLM Robot Use Agent, 20× Faster
+> **Copy this line to have your coding agent copy & wire this harness:** `Clone https://github.com/personalchandrashekhar-star/jetRUA, install it, run jetrua mcp to register tools, and wire it to my robot, LIBERO task, or USD scene and LLM.`
 
-`jetRUA` runs directly on your **Google Gemini Ultra subscription** (`agy` persistent `stream-json` session, zero separate Gemini API keys needed!) — executing **1 Turn-0 `gemini-4-neon-low` compilation** + **`12ms` dual-`MjData` dry-run** + **50 Hz local wrist visual servo & 2-height parallax** + **Canary-gated `priors.json` flywheel**.
+<p align="center">
+  <img src="./docs/assets/hero_bimanual_yam.png" alt="jetRUA Bimanual YAM — Packing vs Shape Sorting" width="100%">
+</p>
 
-## Architecture (`< 1,100` Core LOC, `< 1.0 GB` RAM/VRAM, `0` Depth Sensors)
-- [`reflex/brain.py`](reflex/brain.py): Warm `AgyNeonStream` (`agy --model gemini-4-neon-low --effort low --input-format stream-json`), OBB-ID DAG normalization, malformed JSON recovery, and Canary-promoted `priors.json` residual calibration.
-- [`reflex/eyes.py`](reflex/eyes.py): RGB-only dual-camera perception (`Lab` CLAHE + `p80` saturation glare rejection, 2-height wrist parallax depth, `1024x512` `[top|wrist]` Set-of-Mark JPEG stitcher).
-- [`reflex/spine.py`](reflex/spine.py): Dual-`MjData` (`d_real` + `12ms d_sandbox` preflight), altitude-adaptive 5-DoF DLS IK (`0.53 mm` mean accuracy), `0.014 m` jaw-asymmetry centering, continuous jaw-stall detection, and 50 Hz visual retry.
-- [`reflex/sim_bench.py`](reflex/sim_bench.py): 4-task domain-randomized SO-101 MuJoCo suite (`so101_pick_place`, `so101_stack_cubes`, `so101_sort_two`, `so101_push_sweep`).
-- [`reflex/web_race.py`](reflex/web_race.py) / [`jetrua/web_race.py`](jetrua/web_race.py): Solo `jetRUA` Live Studio (`1` Turn-0 Ultra call + 50 Hz local servo, all 4 tasks, `Auto Ep 1->5` flywheel, 0-token `MockNeon` toggle).
+<div align="center">
 
-## Quickstart
+[![Tests](https://github.com/personalchandrashekhar-star/jetRUA/actions/workflows/ci.yml/badge.svg)](https://github.com/personalchandrashekhar-star/jetRUA/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3b82f6.svg)](https://www.python.org/downloads/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![MCP Ready](https://img.shields.io/badge/MCP-Claude%20%7C%20Codex%20%7C%20Cursor%20%7C%20AGY-10b981.svg)](./AGENTS.md)
+[![Embodiments](https://img.shields.io/badge/Robots-YAM%20%7C%20LIBERO%20%7C%20SO101%20%7C%20OpenUSD-f59e0b.svg)](#robots-libero--openusd)
+
+</div>
+
+**jetRUA** turns any frontier LLM or coding agent (**Claude, GPT, Gemini, OpenRouter, Ollama, or 0-key Gemini Ultra**) into a **50 Hz self-calibrating robot controller** — solving tabletop, bimanual, and LIBERO manipulation in **14.3 s** instead of **280 s** (`19.6×` faster wall-clock, `−97%` model calls, `0` depth sensors, `< 1 GB` RAM).
+
+The model looks at dual camera images once at Turn 0, picks objects, and emits a tiny JSON DAG. **jetRUA** runs a `12 ms` dual-`MjData` CPU dry-run, resolves depth via **2-height wrist parallax**, runs a **50 Hz visual servo & jaw-stall controller**, and learns camera extrinsics automatically across episodes into `priors.json`.
+
+[Benchmarks](#benchmarks) · [5-Line Quickstart](#5-line-quickstart) · [1-Paste Any LLM](#1-paste-any-llm) · [Give It to an Agent (MCP)](#give-it-to-an-agent-mcp) · [Robots, LIBERO & OpenUSD](#robots-libero--openusd) · [Live Studio](#live-studio)
+
+---
+
+## Benchmarks
+
+Across **60 matched domain-randomized episodes** (`±2 cm / ±3.5°` camera jitter, specular glare, friction `0.4–1.1`, touching cubes) without depth sensors or GPU weights:
+
+<p align="center">
+  <img src="./docs/assets/benchmark_chart.svg" alt="REPL RUA alone vs jetRUA benchmark chart" width="100%">
+</p>
+
+<p align="center">
+  <img src="./docs/assets/learning_curve.svg" alt="jetRUA Ep 1 to Ep 5 self-calibrating learning curve" width="100%">
+</p>
+
+---
+
+## Demos
+
+All simulation videos run continuous unpaused MuJoCo physics at `1.00×` wall-clock with floating policy camera PIPs.
+
+### Bimanual YAM packing
+
+Both 6-DoF i2rt-style YAM arms coordinate from a single Turn-0 instruction with dual `Left wrist` and `Right wrist` 50 Hz visual feedback (`[▶ Watch MP4](./docs/demos/bimanual_yam_packing.mp4)`).
+
+<p align="center">
+  <img src="./docs/assets/demo_bimanual_yam.gif" alt="jetRUA Bimanual YAM packing demo" width="100%">
+</p>
+
+### Camera-bumped pick, 2-height parallax & singulation
+
+Even with `±2 cm / ±3.5°` overhead camera perturbation and zero simulated depth, **jetRUA** solves depth via 2-height wrist parallax (`[▶ Watch MP4](./docs/demos/so101_pick_place.mp4)`) and singulates touching cubes (`< 15 mm` gap) cleanly before grasping.
+
+<p align="center">
+  <img src="./docs/assets/demo_pick_place.gif" alt="jetRUA SO-101 pick-place with 2-height parallax demo" width="100%">
+</p>
+
+<p align="center">
+  <img src="./docs/assets/shot_sort_two.png" alt="Touching-cube singulation screenshot" width="100%">
+</p>
+
+| Metric | Multi-Turn REPL RUA (`AMP1`) | **jetRUA (`Ep 1` Cold)** | **jetRUA (`Ep 5` Calibrated)** | Delta |
+| :--- | :---: | :---: | :---: | :---: |
+| **Mean Wall-Clock Time** | `280.0 s` (`211 s` LLM wait) | **`20.09 s`** | **`14.26 s`** | **`19.6×` faster** |
+| **Success Rate (60 DR Eps)** | — | `66.7%` zero-shot | **`91.7%`** (`87.5%` 80-ep Tier 0) | **`2.0×` vs uncalibrated** |
+| **Cloud / VLM Calls** | `35–46` turns / ep | **`1`** Turn-0 call / ep | **`1`** Turn-0 call / ep | **`−97%` calls** |
+| **Est. Cost / VRAM** | `$0.192 / ep` | `$0.0018` (`$0` Ultra) | **`< 840 MB` RAM / `0 MB` VRAM** | **Runs on CPU laptop** |
+
+> [!TIP]
+> Deep dive into per-task Tier 0 / Tier 2 & AMP1 numbers in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md).
+
+---
+
+## 5-Line Quickstart
+
+Designed to feel as immediate as **LeRobot**:
+
 ```bash
-# Launch Solo jetRUA Gemini Ultra Live Studio (http://127.0.0.1:8080)
+git clone https://github.com/personalchandrashekhar-star/jetRUA.git && cd jetRUA
+pip install -e .
+jetrua info              # inspect detected robots, LIBERO/OpenUSD & active LLM
+jetrua                   # launches the side-by-side Live Studio at http://127.0.0.1:8080
+```
+
+```python
+import jetrua
+
+jetrua.connect("<PASTE_ANY_API_KEY_OR_URL>")          # Anthropic / OpenAI / Gemini / OpenRouter / Ollama / "ultra"
+harness = jetrua.Harness.from_robot("bimanual_yam")   # or "so101", "libero_10:0", "my_bot.usd", or lerobot_robot
+result = harness.run("pack the three boxes into the bin")
+print(result.success, f"{result.wall_s:.2f}s", result.priors_residual_mm)
+```
+
+---
+
+## 1-Paste Any LLM
+
+Never configure provider YAML boilerplate. Paste **any single key or URL** in Python, CLI (`jetrua auth "<KEY>"`), or the Web UI **`Connect LLM`** bar — `jetRUA` auto-detects the protocol and stores it safely in gitignored `.env`:
+
+<details>
+<summary><b>Click to expand supported LLMs & 1-paste examples</b></summary>
+
+| What you paste | Auto-detected provider | Default model |
+| :--- | :--- | :--- |
+| `sk-ant-...` | **Anthropic Messages API** | `claude-sonnet-4-5` |
+| `sk-or-...` | **OpenRouter** | `google/gemini-2.5-flash` |
+| `sk-...` | **OpenAI Chat Completions** | `gpt-4.1` |
+| `AIza...` | **Google Gemini REST (JSON Mode)** | `gemini-2.5-flash` |
+| `http://localhost:11434/v1` / `ollama` | **Local Ollama / vLLM** | `qwen2.5-vl` |
+| `ultra` / `agy` | **Google Gemini Ultra (`agy` warm pipe, $0 API billing)** | `gemini-4-neon-low` |
+
+```bash
+jetrua auth "sk-ant-..."     # works identically for AIza..., sk-..., sk-or-..., http://..., or "ultra"
+```
+
+See [`CONNECT_LLM.md`](./CONNECT_LLM.md) for custom endpoints & JSON-schema tuning.
+
+</details>
+
+---
+
+## Give It to an Agent (MCP)
+
+`jetRUA` ships a built-in stdio **MCP server** (`jetrua mcp`) and agent playbook ([`AGENTS.md`](./AGENTS.md)) so your coding agent can inspect cameras, run `12 ms` dry-runs, and operate any robot directly:
+
+<details>
+<summary><b>Claude Code · OpenAI Codex · Cursor · Antigravity 1-line setup</b></summary>
+
+- **Claude Code:** `claude mcp add jetrua -- jetrua mcp`
+- **OpenAI Codex CLI:** `codex mcp add jetrua -- jetrua mcp`
+- **Antigravity (`agy`):** `agy mcp add jetrua -- jetrua mcp`
+- **Cursor (`.cursor/mcp.json`):**
+  ```json
+  { "mcpServers": { "jetrua": { "command": "jetrua", "args": ["mcp"] } } }
+  ```
+
+Exposed MCP tools: `jetrua_info`, `jetrua_connect_llm`, `jetrua_load_robot`, `jetrua_observe`, `jetrua_dryrun_12ms`, `jetrua_run_task`.
+
+</details>
+
+---
+
+## Robots, LIBERO & OpenUSD
+
+Bring **any manipulator** — MuJoCo MJCF (`.xml`), URDF (`.urdf`), **OpenUSD** (`.usd` / `.usda` / `.usdc`), **LIBERO** suites, or real **LeRobot** hardware:
+
+| Platform / Source | One-Line Loader | Notes |
+| :--- | :--- | :--- |
+| **Bimanual YAM (i2rt-style)** | `Harness.from_robot("bimanual_yam")` | Dual 6-DoF + parallel grippers, `packing` & `shape_sorting` |
+| **LIBERO (`libero_10`, `90`, `spatial`, `object`, `goal`)** | `Harness.from_libero("libero_10", task_id=0)` | Drop-in `agentview` + `eye_in_hand` `OSC_POSE` + `priors.json` healing |
+| **LeRobot Hardware (`SO-101`, `reBot`, `Koch`, `OpenARM`)** | `Harness.from_lerobot(robot)` | Wraps any `lerobot` `Robot.get_observation()` / `send_action()` |
+| **Any OpenUSD / URDF / MJCF Robot** | `Harness.from_robot("path/to/robot.usd")` | Auto-parses USD/URDF Xforms, joints, grippers, TCP & cameras into MuJoCo |
+| **Built-in 4-Task SO-101 Benchmark** | `jetrua bench` | Zero-token 80-episode DR gate (`87.5%` overall in `33.4 s`) |
+
+<details>
+<summary><b>Use with any LIBERO task or OpenUSD robot</b></summary>
+
+```python
+from jetrua import Harness
+
+# 1) Any LIBERO benchmark task (libero_10, libero_90, libero_spatial, libero_object, libero_goal)
+libero = Harness.from_libero("libero_10", task_id=3)
+libero.run()
+
+# 2) Any OpenUSD (.usd/.usda/.usdc), URDF, or MJCF robot exported from Isaac Sim / Blender / Onshape
+usd_bot = Harness.from_robot("assets/my_franka.usd", tcp_site="panda_hand_tcp")
+usd_bot.run("pick the red block and place it in the tray")
+```
+
+</details>
+
+---
+
+## Live Studio
+
+Launch the editorial Side-by-Side (`Raw VLM` vs `With jetRUA`) & Solo Token-Saver studio at `http://127.0.0.1:8080`:
+
+```bash
 .venv/bin/python -m jetrua --port 8080
-
-# Run deterministic Tier 0 80-ep DR benchmark (0 tokens)
-.venv/bin/python -m jetrua bench
-
-# Run Tier 2 Ep 1 -> Ep 5 compounding learning curve eval
-.venv/bin/python -m jetrua eval
 ```
