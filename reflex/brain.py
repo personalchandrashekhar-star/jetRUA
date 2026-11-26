@@ -1,33 +1,113 @@
-"""Gemini Neon Turn-0 DAG compiler + async Hydrogen watchdog + Canary priors.json."""
+"""Gemini Ultra Turn-0 DAG compiler + async Hydrogen watchdog + Canary priors.json."""
 from __future__ import annotations
 
-import base64
-import copy
-import json
-import os
-import re
-import threading
-import time
-import urllib.request
+import base64, copy, json, os, re, shutil, subprocess, tempfile, threading, time, urllib.request
 from pathlib import Path
 from typing import Any
-
 import numpy as np
 
-REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-neon")
+REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-4-neon-low")
 REFLEX_WATCHDOG_MODEL = os.environ.get("REFLEX_WATCHDOG_MODEL", "gemini-4-hydrogen")
 VALID_OPS = ("singulate", "pick", "place", "sweep")
 
 NEON_SYSTEM_PROMPT = (
-    "You are jetRUA Turn-0 planner on SO-101. Input: 1024x512 [top|wrist] SoM JPEG + OBB JSON. "
-    "Return ONLY minified JSON {\"task\":str,\"steps\":[{\"op\":\"singulate|pick|place|sweep\","
-    "\"target\":str,\"xyz\":[x,y,z],\"goal_xyz\":[x,y,z],\"yaw\":rad,\"parallax\":bool,"
-    "\"stack_align\":bool,\"dir_xy\":[dx,dy]}]}. If two cubes have gap<0.015, emit singulate first."
+    "You are jetRUA Turn-0 SO-101 planner. Do NOT call any tools. Reply ONLY minified JSON "
+    '{"task":str,"steps":[{"op":"singulate|pick|place|sweep","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"yaw":rad,"parallax":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]}. '
+    "Use color/zone name for target (red,blue,yellow,bin,zone_red,zone_blue,zone_sweep). Set parallax=true on pick; stack_cubes place z=0.052,stack_align=true,align_target=blue; sweep xyz=yellow,goal_xyz=green; if gap<0.015 emit singulate first."
 )
 
 
-def parse_and_clamp_dag(raw: str | dict[str, Any], task_fallback: str = "so101_pick_place") -> dict[str, Any]:
-    """Recover malformed/truncated JSON and clamp coordinates into safe workspace."""
+def find_agy_bin() -> str | None:
+    p = os.environ.get("AGY_BIN") or str(Path.home() / ".local" / "bin" / "agy")
+    return p if os.path.isfile(p) else shutil.which("agy")
+
+
+class AgyNeonStream:
+    """Warm persistent `agy --input-format stream-json` bridge using Gemini Ultra auth."""
+
+    def __init__(self, model: str = REFLEX_ROBOT_MODEL) -> None:
+        self.model, self._lock, self._proc = model, threading.Lock(), None
+        self._cwd, self.status, self.turns, self.last_error = tempfile.mkdtemp(prefix="jetrua_agy_"), "idle", 0, ""
+        self.prev_usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+
+    def _spawn(self) -> None:
+        agy = find_agy_bin()
+        if not agy:
+            raise FileNotFoundError("agy CLI not found")
+        self.close_proc()
+        self._proc = subprocess.Popen(
+            [agy, "--dangerously-skip-permissions", "--model", self.model, "--effort", "low",
+             "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"],
+            cwd=self._cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+        )
+        self.turns, self.prev_usage = 0, {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+        self._update_delta((self._send_raw(f"{NEON_SYSTEM_PROMPT}\nReply ONLY {{\"ready\":true}}.")).get("usage") or {})
+
+    def _send_raw(self, prompt: str) -> dict[str, Any]:
+        assert self._proc is not None and self._proc.stdin and self._proc.stdout
+        self._proc.stdin.write(json.dumps({"event": "user", "message": {"content": prompt}}) + "\n")
+        self._proc.stdin.flush()
+        for line in self._proc.stdout:
+            s = line.strip()
+            if s.startswith("{"):
+                ev = json.loads(s)
+                if ev.get("event") == "result":
+                    self.turns += 1
+                    return ev["result"]
+        raise RuntimeError("agy stream closed unexpectedly")
+
+    def _update_delta(self, u: dict[str, Any]) -> dict[str, int]:
+        cur = {k: int(u.get(k, 0) or 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens")}
+        out = {
+            "fresh_tokens": max(0, cur["input_tokens"] - self.prev_usage["input_tokens"]) + max(0, cur["output_tokens"] - self.prev_usage["output_tokens"]),
+            "cached_tokens": max(0, cur["cache_read_tokens"] - self.prev_usage["cache_read_tokens"]),
+            "output_tokens": max(0, cur["output_tokens"] - self.prev_usage["output_tokens"]),
+        }
+        self.prev_usage = cur
+        return out
+
+    def warmup_async(self) -> None:
+        if find_agy_bin() is None or self.status in ("warming", "ready"):
+            return
+        self.status = "warming"
+        def _bg() -> None:
+            try:
+                with self._lock:
+                    if self._proc is None or self._proc.poll() is not None:
+                        self._spawn()
+                self.status = "ready"
+            except Exception as exc:
+                self.last_error, self.status = str(exc), "error"
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def ask_dag(self, task: str, priors_xy: list[float], obb_json: str) -> tuple[str, dict[str, int], float]:
+        t0 = time.perf_counter()
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or self.turns >= 12:
+                self._spawn()
+            res = self._send_raw(f"Do NOT call tools. Return ONLY minified JSON. task={task} priors={json.dumps(priors_xy)} obbs={obb_json}")
+            self.status = "ready"
+            return str(res.get("response", "{}")), self._update_delta(res.get("usage") or {}), time.perf_counter() - t0
+
+    def close_proc(self) -> None:
+        if self._proc is not None:
+            for fn in (lambda: self._proc.stdin and self._proc.stdin.close(), lambda: self._proc.terminate(), lambda: self._proc.wait(timeout=1.0)):
+                try:
+                    fn()
+                except Exception:
+                    pass
+            self._proc = None
+
+    def close(self) -> None:
+        with self._lock:
+            self.close_proc()
+        shutil.rmtree(self._cwd, ignore_errors=True)
+
+
+def parse_and_clamp_dag(
+    raw: str | dict[str, Any] | list[Any], task_fallback: str = "so101_pick_place", obbs: list[dict[str, Any]] | str | None = None
+) -> dict[str, Any]:
+    """Recover malformed/truncated JSON, normalize OBB IDs/flags, and clamp into workspace."""
     if isinstance(raw, dict):
         data = copy.deepcopy(raw)
     elif isinstance(raw, list):
@@ -35,37 +115,48 @@ def parse_and_clamp_dag(raw: str | dict[str, Any], task_fallback: str = "so101_p
     else:
         txt = re.sub(r"```(?:json)?|```", "", str(raw)).strip()
         start = txt.find("{")
-        txt = txt[start:] if start >= 0 else "{}"
-        txt = re.sub(r",\s*([}\]])", r"\1", txt)
+        txt = re.sub(r",\s*([}\]])", r"\1", txt[start:] if start >= 0 else "{}")
+        data = None
         for suffix in ("", "]}", "}]}", "\"}]}", "\"]}"):
             try:
                 data = json.loads(txt + suffix)
                 break
             except Exception:
-                data = None
+                pass
         if not isinstance(data, dict):
             data = {"task": task_fallback, "steps": []}
-
-    steps_out: list[dict[str, Any]] = []
+    obb_list = json.loads(obbs) if isinstance(obbs, str) else (obbs or [])
+    id_map = {str(o.get("id")): ("bin" if (o.get("k") or o.get("kind")) == "bin" else (o.get("c") or o.get("color"))) for o in obb_list}
+    task = str(data.get("task") or task_fallback)
     raw_steps = data.get("steps") if isinstance(data.get("steps"), list) else data.get("dag")
+    steps_out: list[dict[str, Any]] = []
     for st in raw_steps if isinstance(raw_steps, list) else []:
-        if not isinstance(st, dict):
-            continue
-        op = st.get("op") or st.get("primitive")
-        if op not in VALID_OPS:
+        if not isinstance(st, dict) or (op := (st.get("op") or st.get("primitive"))) not in VALID_OPS:
             continue
         xyz = np.asarray(st.get("xyz", st.get("target_xyz", [0.22, 0.0, 0.018])), dtype=np.float64)
-        if xyz.shape != (3,):
-            xyz = np.array([0.22, 0.0, 0.018])
-        xyz = np.clip(xyz, [0.14, -0.20, 0.008], [0.34, 0.20, 0.22])
-        clean = dict(st)
-        clean["op"] = op
-        clean["xyz"] = [round(float(v), 4) for v in xyz]
+        xyz = np.array([0.22, 0.0, 0.018]) if xyz.shape != (3,) else np.clip(xyz, [0.14, -0.20, 0.008], [0.34, 0.20, 0.22])
+        clean = {**st, "op": op, "xyz": [round(float(v), 4) for v in xyz]}
+        if str(clean.get("target")) in id_map:
+            clean["target"] = id_map[str(clean["target"])]
+        if op == "pick":
+            clean["parallax"] = True if "parallax" not in st else bool(st["parallax"])
+        elif op == "place" and task == "so101_pick_place":
+            clean["xyz"][2] = round(max(float(clean["xyz"][2]), 0.036), 4)
+        elif op == "place" and task == "so101_stack_cubes":
+            clean["xyz"][2] = round(max(float(clean["xyz"][2]), 0.052), 4)
+            clean.setdefault("stack_align", True); clean.setdefault("align_target", "blue")
+        elif op == "sweep" and "goal_xyz" not in clean and obb_list:
+            yg = next((o for o in obb_list if (o.get("c") or o.get("color")) == "yellow"), None)
+            gg = next((o for o in obb_list if (o.get("c") or o.get("color")) == "green"), None)
+            if yg:
+                clean["xyz"], clean["target"] = yg["xyz"], "yellow"
+            if gg:
+                clean["goal_xyz"] = gg["xyz"]
         if "goal_xyz" in clean:
             g = np.clip(np.asarray(clean["goal_xyz"], dtype=np.float64), [0.14, -0.20, 0.008], [0.34, 0.20, 0.22])
             clean["goal_xyz"] = [round(float(v), 4) for v in g]
         steps_out.append(clean)
-    return {"task": str(data.get("task") or task_fallback), "steps": steps_out}
+    return {"task": task, "steps": steps_out}
 
 
 def load_priors(path: Path) -> dict[str, Any]:
@@ -73,16 +164,8 @@ def load_priors(path: Path) -> dict[str, Any]:
         return json.loads(path.read_text())
     return {
         "version": 1,
-        "active": {
-            "cam_xy_residual_m": [0.0, 0.0],
-            "cruise_speed_mps": 0.095,
-            "parallax_mode": "two_stop",
-            "episodes_calibrated": 0,
-            "residual_std_m": 1.0,
-            "residual_history": [],
-        },
-        "last_good_snapshot": {},
-        "canary": {"promoted": False, "rollback_count": 0, "last_event": "init"},
+        "active": {"cam_xy_residual_m": [0.0, 0.0], "cruise_speed_mps": 0.095, "parallax_mode": "two_stop", "episodes_calibrated": 0, "residual_std_m": 1.0, "residual_history": []},
+        "last_good_snapshot": {}, "canary": {"promoted": False, "rollback_count": 0, "last_event": "init"},
     }
 
 
@@ -100,99 +183,51 @@ class Brain:
         self.priors_path = priors_path or (Path(__file__).resolve().parent.parent / "priors.json")
         self.model = model or REFLEX_ROBOT_MODEL
         self.priors = load_priors(self.priors_path)
-        self._lock = threading.Lock()
-        self._threads: list[threading.Thread] = []
-        self.tokens_spent = 0
+        self._lock, self._threads, self.tokens_spent, self.last_usage = threading.Lock(), [], 0, {}
 
     def compile_dag(
-        self,
-        task: str,
-        jpg_bytes: bytes,
-        obb_json: str,
-        oracle_fn: Any = None,
-        bridge_plans: dict[str, Any] | None = None,
-        episode_key: str | None = None,
+        self, task: str, jpg_bytes: bytes, obb_json: str, oracle_fn: Any = None,
+        bridge_plans: dict[str, Any] | None = None, episode_key: str | None = None, stream: AgyNeonStream | None = None,
     ) -> tuple[dict[str, Any], float, int]:
-        """Single blocking Turn-0 inference call (<1.5s budget)."""
+        """Single blocking Turn-0 inference call (Gemini Ultra stream-json -> REST -> oracle)."""
         t0 = time.perf_counter()
         if bridge_plans and episode_key and episode_key in bridge_plans:
             entry = bridge_plans[episode_key]
-            dag = parse_and_clamp_dag(entry.get("dag", entry), task)
-            tok = int(entry.get("tokens", 680))
-            self.tokens_spent += tok
-            return dag, time.perf_counter() - t0, tok
-
+            tok = int(entry.get("tokens", 680)); self.tokens_spent += tok
+            return parse_and_clamp_dag(entry.get("dag", entry), task, obb_json), time.perf_counter() - t0, tok
+        if stream is not None and os.environ.get("REFLEX_VLM_MODE", "") != "mock":
+            raw_txt, u, dt = stream.ask_dag(task, self.priors["active"]["cam_xy_residual_m"], obb_json)
+            tok = int(u.get("fresh_tokens", 0)); self.tokens_spent += tok
+            self.last_usage = {**u, "model": stream.model, "raw": raw_txt, "source": "gemini-ultra"}
+            return parse_and_clamp_dag(raw_txt, task, obb_json), dt, tok
         api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         if api_key and os.environ.get("REFLEX_VLM_MODE", "") != "mock":
-            prompt = f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}"
-            try:
-                from google import genai
-                from google.genai import types
-                client = genai.Client(api_key=api_key)
-                resp = client.models.generate_content(
-                    model=self.model,
-                    contents=[types.Part.from_bytes(data=jpg_bytes, mime_type="image/jpeg"), prompt],
-                    config=types.GenerateContentConfig(system_instruction=NEON_SYSTEM_PROMPT, temperature=0.0, max_output_tokens=280),
-                )
-                um = getattr(resp, "usage_metadata", None)
-                tok = int(getattr(um, "total_token_count", 720) or 720)
-                self.tokens_spent += tok
-                return parse_and_clamp_dag(resp.text or "{}", task), time.perf_counter() - t0, tok
-            except Exception:
-                try:
-                    body = json.dumps({
-                        "system_instruction": {"parts": [{"text": NEON_SYSTEM_PROMPT}]},
-                        "contents": [{"parts": [
-                            {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpg_bytes).decode()}},
-                            {"text": prompt},
-                        ]}],
-                        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 280},
-                    }).encode()
-                    req = urllib.request.Request(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={api_key}",
-                        data=body, headers={"Content-Type": "application/json"},
-                    )
-                    with urllib.request.urlopen(req, timeout=8.0) as r:
-                        res = json.loads(r.read().decode())
-                    txt = res["candidates"][0]["content"]["parts"][0]["text"]
-                    tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 720) or 720)
-                    self.tokens_spent += tok
-                    return parse_and_clamp_dag(txt, task), time.perf_counter() - t0, tok
-                except Exception:
-                    pass
-
+            body = json.dumps({"system_instruction": {"parts": [{"text": NEON_SYSTEM_PROMPT}]}, "contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpg_bytes).decode()}}, {"text": f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}"}]}], "generationConfig": {"temperature": 0.0, "maxOutputTokens": 240, "responseMimeType": "application/json"}}).encode()
+            with urllib.request.urlopen(urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={api_key}", data=body, headers={"Content-Type": "application/json"}), timeout=8.0) as r:
+                res = json.loads(r.read().decode())
+            txt = res["candidates"][0]["content"]["parts"][0]["text"]
+            tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 720) or 720); self.tokens_spent += tok
+            self.last_usage = {"fresh_tokens": tok, "cached_tokens": 0, "model": self.model, "raw": txt, "source": "gemini-api"}
+            return parse_and_clamp_dag(txt, task, obb_json), time.perf_counter() - t0, tok
         if oracle_fn is not None:
-            dag = parse_and_clamp_dag(oracle_fn(task, obb_json, self.priors.get("active")), task)
+            dag = parse_and_clamp_dag(oracle_fn(task, obb_json, self.priors.get("active")), task, obb_json)
+            self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "mock-neon", "raw": json.dumps(dag), "source": "mock"}
             return dag, time.perf_counter() - t0, 0
         return {"task": task, "steps": []}, time.perf_counter() - t0, 0
 
     def update_priors_sync(self, success: bool, spine_res: dict[str, Any], raw_obbs: list[dict[str, Any]]) -> dict[str, Any]:
         """Encoder-derived residual update + Canary promotion/rollback."""
         with self._lock:
-            p = self.priors
-            act = p["active"]
-            can = p["canary"]
-            misses = int(spine_res.get("misses", 0))
-            if can.get("promoted") and (not success or misses >= 2):
+            p, act, can = self.priors, self.priors["active"], self.priors["canary"]
+            if can.get("promoted") and (not success or int(spine_res.get("misses", 0)) >= 2):
                 p["active"] = copy.deepcopy(p["last_good_snapshot"])
-                can["promoted"] = False
-                can["rollback_count"] = int(can.get("rollback_count", 0)) + 1
-                can["last_event"] = "rollback"
+                can["promoted"], can["rollback_count"], can["last_event"] = False, int(can.get("rollback_count", 0)) + 1, "rollback"
                 save_priors(self.priors_path, p)
                 return p
-
-            deltas = []
-            for gh in spine_res.get("grasp_history", []):
-                if gh.get("held"):
-                    d = np.array(gh["fk_xy"]) - np.array(gh["raw_xy"])
-                    if np.linalg.norm(d) < 0.06:
-                        deltas.append(d.tolist())
+            deltas = [(np.array(gh["fk_xy"]) - np.array(gh["raw_xy"])).tolist() for gh in spine_res.get("grasp_history", []) if gh.get("held") and np.linalg.norm(np.array(gh["fk_xy"]) - np.array(gh["raw_xy"])) < 0.06]
             if deltas:
-                hist = list(act.get("residual_history", []))
                 cur_res = np.asarray(act.get("cam_xy_residual_m", [0.0, 0.0]), dtype=np.float64)
-                # raw_xy already included cur_res, so new total residual = cur_res + mean(deltas)
-                new_samples = [(cur_res + np.asarray(d)).tolist() for d in deltas]
-                hist = (hist + new_samples)[-8:]
+                hist = (list(act.get("residual_history", [])) + [(cur_res + np.asarray(d)).tolist() for d in deltas])[-8:]
                 arr = np.asarray(hist, dtype=np.float64)
                 act["residual_history"] = [[round(float(x), 4), round(float(y), 4)] for x, y in hist]
                 act["cam_xy_residual_m"] = [round(float(v), 4) for v in arr.mean(axis=0)]
@@ -200,17 +235,14 @@ class Brain:
                 act["episodes_calibrated"] = int(act.get("episodes_calibrated", 0)) + 1
                 if act["episodes_calibrated"] >= 1 and act["residual_std_m"] < 0.015 and not can.get("promoted"):
                     p["last_good_snapshot"] = copy.deepcopy(act)
-                    act["parallax_mode"] = "single_flyby"
-                    act["cruise_speed_mps"] = 0.155
-                    can["promoted"] = True
-                    can["last_event"] = "promoted"
+                    act["parallax_mode"], act["cruise_speed_mps"] = "single_flyby", 0.155
+                    can["promoted"], can["last_event"] = True, "promoted"
             save_priors(self.priors_path, p)
             return p
 
     def submit_episode_async(self, success: bool, spine_res: dict[str, Any], raw_obbs: list[dict[str, Any]]) -> None:
         th = threading.Thread(target=self.update_priors_sync, args=(success, spine_res, raw_obbs), daemon=True)
-        th.start()
-        self._threads.append(th)
+        th.start(); self._threads.append(th)
 
     def flush_watchdog(self) -> None:
         for th in self._threads:

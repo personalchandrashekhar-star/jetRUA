@@ -14,15 +14,16 @@ __all__ = ["Brain", "EpisodeMetrics", "Eyes", "SO101BenchEnv", "SO101_CFG", "Spi
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="reflex", description="Sub-20s SO-101 Manipulation Harness")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = argparse.ArgumentParser(prog="jetrua", description="jetRUA: Sub-20s SO-101 Manipulation Harness")
+    sub = ap.add_subparsers(dest="cmd")
     b = sub.add_parser("bench", help="Run 0-token Tier 0 80-ep DR benchmark")
     b.add_argument("--n", type=int, default=20)
     e = sub.add_parser("eval", help="Run Ep 1 -> Ep 5 compounding Tier 2 eval")
     e.add_argument("--dump-packets", action="store_true")
-    r = sub.add_parser("race", help="Run SO-101 Sudden-Death Web Race GUI")
-    r.add_argument("--host", default="127.0.0.1")
-    r.add_argument("--port", type=int, default=8080)
+    for name in ("run", "race"):
+        r = sub.add_parser(name, help="Launch Solo jetRUA Live Studio (Gemini Ultra / MockNeon)")
+        r.add_argument("--host", default="127.0.0.1")
+        r.add_argument("--port", type=int, default=8080)
     args = ap.parse_args(argv)
     if args.cmd == "bench":
         from tests.test_tier0_bench import run_tier0_80
@@ -30,9 +31,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "eval":
         from tests.run_tier2_eval import dump_turn0_packets, run_tier2
         print(dump_turn0_packets() if args.dump_packets else json.dumps({k: v for k, v in run_tier2().items() if k != "episodes"}, indent=2))
-    elif args.cmd == "race":
+    else:
         from reflex.web_race import run_server
-        run_server(host=args.host, port=args.port)
+        run_server(host=getattr(args, "host", "127.0.0.1"), port=getattr(args, "port", 8080))
     return 0
 
 
