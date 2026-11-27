@@ -1,8 +1,10 @@
 """Universal robot, Bimanual YAM, reBot B601, LeRobot & OpenUSD adapters + 5-line Harness API."""
 from __future__ import annotations
 
+import ctypes
 import gc
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +22,15 @@ from reflex.spine import Spine
 from jetrua.mock_oracle import mock_neon_plan
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _trim_ram() -> None:
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 YAM_SCENE = ROOT / "assets" / "bimanual_yam" / "scene.xml"
 REBOT_SCENE = ROOT / "assets" / "rebot" / "scene.xml"
 
@@ -329,7 +340,7 @@ class BimanualYAMArena:
         if getattr(self, "renderer", None) is not None:
             self.renderer.close()
         self.renderer = self.data = self.model = None  # type: ignore[assignment]
-        gc.collect()
+        _trim_ram()
 
 
 class RebotArena:
@@ -447,7 +458,7 @@ class RebotArena:
         if getattr(self, "renderer", None) is not None:
             self.renderer.close()
         self.renderer = self.data = self.model = None  # type: ignore[assignment]
-        gc.collect()
+        _trim_ram()
 
 
 def _usd_link_geoms(prim: Any, mass_attr: float | None, default_len: float) -> list[str]:
@@ -615,7 +626,10 @@ class LeRobotAdapter:
         self._jnt_keys, self._cam_shape = [f"{j}.pos" for j in JOINTS], (240, 320, 3)
 
     def close(self) -> None:
-        self._sim_env.close()
+        if getattr(self, "_sim_env", None) is not None:
+            self._sim_env.close()
+        self._sim_env = self._spine = None  # type: ignore[assignment]
+        _trim_ram()
 
     def observe(self) -> dict[str, Any]:
         return self.robot.get_observation()
@@ -772,7 +786,7 @@ class Harness:
         elif hasattr(self.backend, "env") and hasattr(self.backend.env, "close"):
             self.backend.env.close()
         self.backend = None
-        gc.collect()
+        _trim_ram()
 
     def run(self, instruction: str = "pick_place", seed: int = 0) -> RunResult:
         if isinstance(self.backend, LeRobotAdapter):

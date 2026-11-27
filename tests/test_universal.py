@@ -34,6 +34,22 @@ def test_one_paste_llm_autodetect(tmp_path: Path) -> None:
     assert (tmp_path / ".env").exists()
 
 
+def test_mcp_stdio_rpc_roundtrip() -> None:
+    init = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init["result"]["serverInfo"]["name"] == "jetrua"
+    tools = handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    names = {t["name"] for t in tools["result"]["tools"]}
+    assert {"jetrua_info", "jetrua_connect_llm", "jetrua_load_robot", "jetrua_run_task"} <= names
+    info = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "jetrua_info", "arguments": {}}})
+    parsed = json.loads(info["result"]["content"][0]["text"])
+    assert "robots" in parsed and parsed["ram_mb"] < 1000.0
+    dry = handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "jetrua_dryrun_12ms", "arguments": {"xyz": [0.22, 0.0, 0.018]}}})
+    assert json.loads(dry["result"]["content"][0]["text"])["reachable"] is True
+    obs = handle_rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "jetrua_observe", "arguments": {"seed": 0}}})
+    assert len(json.loads(obs["result"]["content"][0]["text"])["obbs"]) >= 1
+    close_state()
+
+
 def test_bimanual_yam_packing_and_sorting() -> None:
     h = jetrua.Harness.from_robot("bimanual_yam")
     try:
@@ -151,10 +167,13 @@ def test_openusd_and_lerobot_adapters(tmp_path: Path) -> None:
     unver = _UnverifiedLeRobot()
     h_unver = jetrua.Harness.from_lerobot(unver)
     h_unver.brain.priors_path = tmp_path / "lr_unver_priors.json"
-    r_lr_unver = h_unver.run("inspect")
-    assert len(unver.actions) >= 1
-    assert r_lr_unver.success is False and r_lr_unver.robot == "lerobot"
-    assert "actions_dispatched_unverified_hw" in r_lr_unver.details
+    try:
+        r_lr_unver = h_unver.run("inspect")
+        assert len(unver.actions) >= 1
+        assert r_lr_unver.success is False and r_lr_unver.robot == "lerobot"
+        assert "actions_dispatched_unverified_hw" in r_lr_unver.details
+    finally:
+        h_unver.close()
 
     class _VerifiedLeRobot(_UnverifiedLeRobot):
         def check_success(self) -> bool:
@@ -163,24 +182,11 @@ def test_openusd_and_lerobot_adapters(tmp_path: Path) -> None:
     ver = _VerifiedLeRobot()
     h_ver = jetrua.Harness.from_lerobot(ver)
     h_ver.brain.priors_path = tmp_path / "lr_ver_priors.json"
-    r_lr_ver = h_ver.run("inspect")
-    assert len(ver.actions) >= 1 and r_lr_ver.success is True
-
-
-def test_mcp_stdio_rpc_roundtrip() -> None:
-    init = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-    assert init["result"]["serverInfo"]["name"] == "jetrua"
-    tools = handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-    names = {t["name"] for t in tools["result"]["tools"]}
-    assert {"jetrua_info", "jetrua_connect_llm", "jetrua_load_robot", "jetrua_run_task"} <= names
-    info = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "jetrua_info", "arguments": {}}})
-    parsed = json.loads(info["result"]["content"][0]["text"])
-    assert "robots" in parsed and parsed["ram_mb"] < 1000.0
-    dry = handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "jetrua_dryrun_12ms", "arguments": {"xyz": [0.22, 0.0, 0.018]}}})
-    assert json.loads(dry["result"]["content"][0]["text"])["reachable"] is True
-    obs = handle_rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "jetrua_observe", "arguments": {"seed": 0}}})
-    assert len(json.loads(obs["result"]["content"][0]["text"])["obbs"]) >= 1
-    close_state()
+    try:
+        r_lr_ver = h_ver.run("inspect")
+        assert len(ver.actions) >= 1 and r_lr_ver.success is True
+    finally:
+        h_ver.close()
 
 
 def test_lerobot_full_arm_physics_pick_place(tmp_path: Path) -> None:

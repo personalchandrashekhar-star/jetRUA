@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from jetrua.llm import active_config, connect
-from jetrua.universal import Harness, load_robot_spec
+from jetrua.universal import Harness, _trim_ram, load_robot_spec
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
 from reflex.spine import Spine
@@ -39,7 +39,7 @@ def close_state() -> None:
         obj = _STATE.pop(key)
         if hasattr(obj, "close"):
             obj.close()
-    gc.collect()
+    _trim_ram()
 
 
 def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
@@ -53,7 +53,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
     elif method == "tools/call":
         name, args = params.get("name"), params.get("arguments") or {}
         if name == "jetrua_info":
-            gc.collect()
+            _trim_ram()
             ram, vram = query_memory_mb()
             payload: Any = {"llm": active_config(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "rebot", "*.usd/*.urdf/*.xml"]}
         elif name == "jetrua_connect_llm":
@@ -71,6 +71,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                 payload = {"obbs": obbs}
             finally:
                 env.close()
+                _trim_ram()
         elif name == "jetrua_dryrun_12ms":
             env = SO101BenchEnv("so101_pick_place")
             try:
@@ -85,6 +86,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                            "ik_err_mm": round(err * 1000.0, 2), "safe": dr["safe"], "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
             finally:
                 env.close()
+                _trim_ram()
         elif name == "jetrua_run_task":
             h = Harness.from_robot(args["robot"])
             try:
