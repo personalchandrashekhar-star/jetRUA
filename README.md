@@ -114,7 +114,7 @@ Never configure provider YAML boilerplate. Paste **any single key or URL** in Py
 | `sk-or-...` | **OpenRouter** | `google/gemini-2.5-flash` |
 | `sk-...` | **OpenAI Chat Completions** | `gpt-4.1` |
 | `AIza...` | **Google Gemini REST (JSON Mode)** | `gemini-2.5-flash` |
-| `ollama` / `<OPENAI_BASE_URL>` | **Local Ollama / vLLM / OpenAI-compatible** | `qwen2.5-vl` |
+| `ollama` / `moondream` / `molmo` / `<URL>` | **Local `< 8 GB` VLM (Ollama / vLLM)** | `qwen2.5-vl:3b` (`~2.4 GB` VRAM) |
 | `ultra` | **Google Gemini CLI (warm stream pipe)** | `gemini-2.5-flash` |
 
 ```bash
@@ -157,7 +157,7 @@ Bring **any manipulator** — MuJoCo MJCF (`.xml`), URDF (`.urdf`), **OpenUSD** 
 | **LIBERO (`libero_10`, `90`, `spatial`, `object`, `goal`)** | `Harness.from_libero("libero_10", task_id=0)` | Drop-in `agentview` + `eye_in_hand` `OSC_POSE` + `priors.json` healing |
 | **LeRobot Hardware (`SO-101`, `reBot`, `Koch`, `OpenARM`)** | `Harness.from_lerobot(robot)` | Wraps any `lerobot` `Robot.get_observation()` / `send_action()` |
 | **Any OpenUSD / URDF / MJCF Robot** | `Harness.from_robot("path/to/robot.usd")` | Auto-parses USD/URDF Xforms, joints, grippers, TCP & cameras into MuJoCo |
-| **Built-in 4-Task SO-101 Benchmark** | `jetrua bench` | Deterministic 80-episode DR gate (`87.5%` / `70 of 80`) |
+| **Built-in 4-Task SO-101 Benchmark** | `jetrua bench` | Deterministic 80-ep DR gate (**`95.0%`** / `76 of 80`) + Red-Team DR (`14/16`) |
 
 <details>
 <summary><b>Use with any LIBERO task or OpenUSD robot</b></summary>
@@ -184,8 +184,8 @@ usd_bot.run("pick the red block and place it in the tray")
   <img src="./docs/assets/architecture_map.png" alt="jetRUA Architecture — Cloud Turn-0 vs Local 50 Hz Runtime" width="100%">
 </p>
 
-- **Cloud once at Turn 0, 100% local after:** `Brain` compiles a compact JSON `PrimitiveDAG` in 1 call, while `Eyes`, the dual-`MjData` `mj_step` contact dry-run, and the `50 Hz` joint & jaw-stall `Spine` run locally on CPU (`< 660 MB` RAM) — avoiding multi-turn cloud waits in REPL RUAs.
-- **Depth-free RGB manipulation:** 2-height wrist parallax recovers 3D grasp depth from ordinary overhead + wrist RGB cameras without depth sensors.
+- **Cloud or `< 8 GB` local VLM once at Turn 0, 100% CPU local after:** `Brain` compiles a compact JSON `PrimitiveDAG` in 1 call (supporting cloud APIs or `< 8 GB` Ollama VLMs like `qwen2.5-vl:3b`, `moondream`, and `molmo`), while `Eyes`, the dual-`MjData` `mj_step` contact dry-run, `mink` / DLS IK, and the `50 Hz` `Spine` + Event-Triggered Local Verifier (`0` extra VLM calls) run locally on CPU (`< 1,100` Core LOC, `0 MB` runtime VRAM).
+- **Depth-free RGB perception (`AxisGuide` + Epipolar Pointing):** Turn-0 RGB overlays calibrated robot base `+X/+Y/+Z` arrows (`AxisGuide`), supports normalized `[0..100]` / `[0..1000]` 2D open-vocab pointing, and solves depth via epipolar wrist-ray matching & 2-view triangulation (`< 2 mm` error, zero depth sensors).
 - **Self-calibrating `priors.json` flywheel:** Grasp-time encoder FK updates camera extrinsics across episodes and Canary-promotes faster trajectories with automatic rollback.
 
 ---

@@ -2,13 +2,13 @@
   "version": 1,
   "active": {
     "cam_xy_residual_m": [
-      -0.01252,
-      -0.00263
+      -0.01311,
+      -0.00277
     ],
     "cruise_speed_mps": 0.14,
     "parallax_mode": "two_stop",
-    "episodes_calibrated": 5,
-    "residual_std_m": 0.00123,
+    "episodes_calibrated": 7,
+    "residual_std_m": 0.0012,
     "residual_history": [
       [
         -0.00868,
@@ -29,6 +29,14 @@
       [
         -0.0143,
         -0.00298
+      ],
+      [
+        -0.01421,
+        -0.00333
+      ],
+      [
+        -0.01491,
+        -0.00291
       ]
     ]
   },

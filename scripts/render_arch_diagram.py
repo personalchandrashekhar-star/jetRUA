@@ -204,21 +204,21 @@ def _build_html() -> str:
       </div>
     </div>
 
-    <!-- Col 2: Turn-0 Cloud VLM -->
+    <!-- Col 2: Turn-0 VLM (Cloud or <8GB Local) -->
     <div class="col">
       <div class="vlm-box" id="vlm-box">
         <div class="vlm-top">
-          <div class="h">Turn-0 Cloud VLM</div>
+          <div class="h" style="font-size:14.5px">Turn-0 VLM</div>
           <span class="badge-indigo">1 call/ep</span>
         </div>
-        <div class="pill-row">
-          <span class="pill">Claude</span>
-          <span class="pill">GPT</span>
-          <span class="pill">Gemini</span>
-          <span class="pill">Ollama</span>
+        <div class="pill-row" style="flex-wrap:wrap;gap:4px">
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">qwen2.5-vl:3b</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">Molmo</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">Moondream</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">Cloud (&lt;8GB local)</span>
         </div>
         <div class="dag-chip mono">{{"op":"pick","parallax":true}}</div>
-        <div class="sub" style="color:#4338CA">t = 0 s only · 0 mid-ep calls</div>
+        <div class="sub" style="color:#4338CA">AxisGuide + Pointing · 0 mid-ep calls</div>
       </div>
     </div>
 
@@ -226,12 +226,12 @@ def _build_html() -> str:
     <div class="sage-box" id="sage-box">
       <div class="sage-hd">
         <div class="h">Local CPU Runtime</div>
-        <span class="sage-pill">50 Hz · &lt;850 MB · 0 Depth</span>
+        <span class="sage-pill">50 Hz · 0 MB VRAM · 0 Depth</span>
       </div>
       <div class="stages">
         <div class="stage">
-          <span class="st-name">Eyes · 2-Height Parallax</span>
-          <span class="st-tag">SoM OBB + Δz</span>
+          <span class="st-name">AxisGuide + Epipolar Pointing</span>
+          <span class="st-tag">2-view Δz &lt;2mm</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage">
@@ -245,8 +245,8 @@ def _build_html() -> str:
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage spine">
-          <span class="st-name">50 Hz Spine</span>
-          <span class="st-tag">Jaw-stall reactive</span>
+          <span class="st-name">50 Hz Spine + EventSync Verifier</span>
+          <span class="st-tag">1-shot CPU recover</span>
         </div>
       </div>
       <div class="timeline">
@@ -254,8 +254,8 @@ def _build_html() -> str:
         <span>→</span>
         <span class="tl-step" style="background:#FFFFFF;border:1px solid #9CA3AF">mj_step twin</span>
         <span>→</span>
-        <span class="tl-step" style="background:#D1FAE5;color:#065F46">50 Hz × N</span>
-        <span style="color:#065F46">21.1 s</span>
+        <span class="tl-step" style="background:#D1FAE5;color:#065F46">50 Hz + EventSync</span>
+        <span style="color:#065F46">95.0% T0</span>
       </div>
     </div>
 
@@ -296,8 +296,8 @@ def _build_html() -> str:
     </div>
     <div class="cbar jet">
       <div>
-        <div class="ttl">jetRUA (Turn-0 + 50 Hz Spine)</div>
-        <div class="sub">1 call/ep · 3,074 tok · 95% YAM · 96.7% LIBERO</div>
+        <div class="ttl">jetRUA (Turn-0 + EventSync + mink)</div>
+        <div class="sub">95.0% Tier-0 (76/80) · 14/16 Red-Team · 95% YAM · 96.7% LIBERO</div>
       </div>
       <div class="metrics">
         <span class="m-big">83.3%</span>

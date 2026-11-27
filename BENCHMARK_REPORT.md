@@ -31,7 +31,8 @@ Both systems ran against the **exact same live Gemini VLM (`vlm_source: gemini-u
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **`LIBERO` (`libero_object`, 10 tasks × 3 seeds)** | `benchmarks/run_libero_eval.py` → `artifacts/libero_eval.json` | `30` | **`96.7%` (`29/30`)** | `8.17 s` (`190.6` steps) | True BDDL `env.check_success()`; RGB-only 2-height parallax + `OSC_POSE`; final residual `[9.88, -1.33] mm` (`0` VLM tokens — OpenCV grounding) |
 | **Bimanual `i2rt_yam` (`packing` + `shape_sorting`)** | `benchmarks/run_yam_eval.py` → `artifacts/yam_eval.json` | `20` | **`95.0%` (`19/20`)** | `5.16 s` motion (`0.86 s` CPU) | `10/10` packing + `9/10` shape sorting over `±2.5–3.0 cm` randomized spawns using `top_cam` + dual wrist-cam centering + `mink` QP IK (fixed `sort_board` slots) |
-| **SO-101 Tier-0 Offline 4-Task Gate** | `tests/test_tier0_bench.py` → `artifacts/tier0_bench.json` | `80` | **`87.5%` (`70/80`)** | `9.07s–22.75s` motion (`35.5 s` batch) | Deterministic OBB grounding + `mj_step` contact dry-run (`100%` pick-place, `80%` stack, `80%` sort-two, `90%` push-sweep) |
+| **SO-101 Tier-0 Offline 4-Task Gate** | `tests/test_tier0_bench.py` → `artifacts/tier0_bench.json` | `80` | **`95.0%` (`76/80`)** | `8.33s–25.92s` motion (`37.96 s` batch) | Deterministic OBB grounding + `mj_step` contact dry-run + Event-Triggered Local Verifier (`100%` pick-place, `90%` stack, `90%` sort-two, `100%` push-sweep) |
+| **SO-101 Red-Team Adversarial DR** | `tests/test_redteam_dr.py` | `16` | **`87.5%` (`14/16`)** | `< 12 s` batch | Glare (`0.92` spec), low friction (`0.40`), `±2 cm / ±3.5°` camera bump + touching spawns (`4/4` pick-place, `4/4` stack, `2/4` sort-two, `4/4` push-sweep) |
 
 ---
 

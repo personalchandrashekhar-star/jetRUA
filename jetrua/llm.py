@@ -16,7 +16,7 @@ PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "openrouter": ("google/gemini-2.5-flash", "https://openrouter.ai/api/v1/chat/completions"),
     "openai": ("gpt-4.1", "https://api.openai.com/v1/chat/completions"),
     "gemini": ("gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta/models"),
-    "local": ("qwen2.5-vl", "http://localhost:11434/v1/chat/completions"),
+    "local": ("qwen2.5-vl:3b", "http://localhost:11434/v1/chat/completions"),
     "ultra": ("gemini-2.5-flash", "gemini-cli://stream-json"),
 }
 
@@ -41,7 +41,7 @@ def detect_provider(paste: str) -> tuple[str, str, str]:
     low = s.lower()
     if low in ("ultra", "agy", "gemini-ultra", "gemini-cli"):
         return "ultra", "ultra", PROVIDER_DEFAULTS["ultra"][1]
-    if low in ("ollama", "local", "vllm"):
+    if low in ("ollama", "local", "vllm", "moondream", "molmo") or low.startswith(("moondream", "molmo", "qwen2.5-vl")):
         return "local", "ollama", PROVIDER_DEFAULTS["local"][1]
     if s.startswith(("http://", "https://")):
         url = s.rstrip("/")
@@ -62,7 +62,9 @@ def detect_provider(paste: str) -> tuple[str, str, str]:
 def connect(paste: str, model: str | None = None, env_path: Path = ENV_PATH) -> dict[str, Any]:
     """Configure any LLM from ONE pasted key/URL and persist safely to gitignored .env."""
     prov, key, base_url = detect_provider(paste)
-    mdl = model or PROVIDER_DEFAULTS[prov][0]
+    low = paste.strip().lower()
+    local_kw = low if prov == "local" and low.startswith(("moondream", "molmo", "qwen2.5-vl")) else None
+    mdl = model or local_kw or PROVIDER_DEFAULTS[prov][0]
     os.environ["JETRUA_PROVIDER"] = prov
     os.environ["JETRUA_MODEL"] = mdl
     os.environ["JETRUA_BASE_URL"] = base_url

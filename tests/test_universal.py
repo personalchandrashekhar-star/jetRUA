@@ -23,7 +23,16 @@ def test_one_paste_llm_autodetect(tmp_path: Path) -> None:
     assert detect_provider("sk-proj-abcdef123456")[0] == "openai"
     assert detect_provider("AIzaSyDummyKey1234567")[0] == "gemini"
     assert detect_provider("http://localhost:11434/v1")[0] == "local"
+    assert detect_provider("moondream")[0] == "local"
+    assert detect_provider("molmo")[0] == "local"
     assert detect_provider("ultra")[0] == "ultra"
+
+    res_ol = connect("ollama", env_path=tmp_path / ".env.ol")
+    assert res_ol["provider"] == "local" and res_ol["model"] == "qwen2.5-vl:3b"
+    res_md = connect("moondream", env_path=tmp_path / ".env.md")
+    assert res_md["provider"] == "local" and res_md["model"] == "moondream"
+    res_mo = connect("molmo", env_path=tmp_path / ".env.mo")
+    assert res_mo["provider"] == "local" and res_mo["model"] == "molmo"
 
     res = connect("sk-ant-testkey1234567890", env_path=tmp_path / ".env")
     assert res["ok"] is True and res["provider"] == "anthropic"
@@ -188,3 +197,65 @@ def test_libero_real_subprocess() -> None:
     assert res.success is True
     assert res.robot == "libero:libero_object"
     assert "sim_steps=" in res.details
+
+
+def test_perception_v2_axis_epipolar_and_triangulation() -> None:
+    from jetrua.perception_v2 import _project_point
+    from reflex.eyes import Eyes
+    from reflex.sim_bench import SO101BenchEnv
+    from reflex.spine import Spine
+
+    env = SO101BenchEnv("so101_pick_place")
+    try:
+        obs = env.reset(seed=0)
+        cams = env.nominal_cameras()
+        eyes = Eyes(cams)
+        spine = Spine(env)
+        w, h = eyes.w, eyes.h
+
+        # 1. AxisGuide RGB overlay renders non-zero axis arrows & labels
+        blank = np.zeros((h, w, 3), dtype=np.uint8)
+        overlay = jetrua.draw_axis_guide(blank, eyes.top_pos, eyes.top_rot, cams["top_fovy"])
+        assert int(np.count_nonzero(overlay.sum(axis=2) > 0)) > 150
+        assert int(np.count_nonzero(overlay[:, :, 0] > 180)) > 20  # +X red
+        assert int(np.count_nonzero(overlay[:, :, 1] > 180)) > 20  # +Y green
+        jpg, _ = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], eyes.extract_top_obbs(obs["top_rgb"]))
+        assert len(jpg) > 1000
+
+        # 2. Molmo [0..100] & [0..1000] 2D pointing -> metric world XY (< 1 mm)
+        gt_plane = np.array([0.23, -0.04, 0.0175], dtype=np.float64)
+        uv_top = _project_point(gt_plane, w, h, eyes.top_pos, eyes.top_rot, eyes.top_fy)
+        assert uv_top is not None
+        molmo_pts = [{"u": uv_top[0] / w * 100.0, "v": uv_top[1] / h * 100.0, "label": "red cube"}]
+        qwen_pts = [{"u": uv_top[0] / w * 1000.0, "v": uv_top[1] / h * 1000.0, "label": "red cube"}]
+        p_m = jetrua.project_points_2d(molmo_pts, w, h, eyes.top_pos, eyes.top_rot, eyes.top_fy)
+        p_q = jetrua.project_points_2d(qwen_pts, w, h, eyes.top_pos, eyes.top_rot, eyes.top_fy)
+        assert np.linalg.norm(np.array(p_m[0]["xyz"][:2]) - gt_plane[:2]) < 0.001
+        assert np.linalg.norm(np.array(p_q[0]["xyz"][:2]) - gt_plane[:2]) < 0.001
+
+        # 3. Epipolar wrist segment (< 1.5 px) & 2-view triangulation (< 2 mm)
+        q_hover, _ = spine.solve_ik(np.array([0.22, 0.03, 0.155]), 0.0)
+        wrist_pos, wrist_rot = spine.fk_wrist_cam(np.append(q_hover, spine.jaw_lo))
+        gt_3d = np.array([0.22, 0.03, 0.025], dtype=np.float64)
+        uv1 = _project_point(gt_3d, w, h, eyes.top_pos, eyes.top_rot, eyes.top_fy)
+        uv2 = _project_point(gt_3d, w, h, wrist_pos, wrist_rot, eyes.wrist_fy)
+        assert uv1 is not None and uv2 is not None
+        assert 0.0 <= uv2[0] < w and 0.0 <= uv2[1] < h
+        seg_a, seg_b = jetrua.epipolar_wrist_segment(
+            uv1[0], uv1[1], w, h, eyes.top_pos, eyes.top_rot, eyes.top_fy, wrist_pos, wrist_rot, eyes.wrist_fy
+        )
+        ab = np.array(seg_b) - np.array(seg_a)
+        ap = np.array(uv2) - np.array(seg_a)
+        t_proj = float(np.clip(np.dot(ap, ab) / max(float(np.dot(ab, ab)), 1e-9), 0.0, 1.0))
+        epi_dist_px = float(np.linalg.norm(np.array(uv2) - (np.array(seg_a) + t_proj * ab)))
+        assert epi_dist_px < 1.5, f"epipolar distance {epi_dist_px} >= 1.5 px"
+
+        tri = jetrua.triangulate_two_views(
+            uv1, eyes.top_pos, eyes.top_rot, eyes.top_fy,
+            (uv2[0] + 0.3, uv2[1] - 0.2), wrist_pos, wrist_rot, eyes.wrist_fy, w, h,
+        )
+        err_3d_m = float(np.linalg.norm(np.asarray(tri["xyz"]) - gt_3d))
+        assert err_3d_m < 0.002, f"triangulation error {err_3d_m*1000:.2f} mm >= 2 mm"
+        assert tri["reproj_err_px"] < 1.0
+    finally:
+        env.close()

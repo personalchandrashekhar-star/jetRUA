@@ -209,8 +209,10 @@ class Eyes:
                     st["xyz"], st["yaw"] = match["xyz"], match["yaw"]
 
     def build_turn0_packet(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray, obbs: list[dict[str, Any]]) -> tuple[bytes, str]:
+        from jetrua.perception_v2 import draw_axis_guide
         t0 = time.perf_counter()
-        top_512 = cv2.resize(top_rgb, (512, 512), interpolation=cv2.INTER_AREA)
+        top_ann = draw_axis_guide(top_rgb, self.top_pos, self.top_rot, float(np.rad2deg(2.0 * np.arctan((self.h / 2.0) / self.top_fy))))
+        top_512 = cv2.resize(top_ann, (512, 512), interpolation=cv2.INTER_AREA)
         wrist_512 = cv2.resize(wrist_rgb, (512, 512), interpolation=cv2.INTER_AREA)
         sx, sy = 512.0 / self.w, 512.0 / self.h
         for o in obbs:
