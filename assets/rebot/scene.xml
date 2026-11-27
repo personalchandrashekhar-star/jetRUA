@@ -101,7 +101,7 @@
   <worldbody>
     <light name="key" pos="0.20 -0.55 1.45" dir="-0.08 0.34 -0.94" diffuse="0.60 0.58 0.54" directional="true"/>
     <light name="fill" castshadow="false" pos="-0.35 0.55 1.30" dir="0.25 -0.32 -0.91" diffuse="0.24 0.26 0.30" directional="true"/>
-    <camera name="persp_cam" pos="0.96 -0.68 0.56" xyaxes="0.67663 0.73633 0 -0.24217 0.22253 0.94437" fovy="48"/>
+    <camera name="persp_cam" pos="0.86 -0.60 0.50" xyaxes="0.70124 0.71293 0 -0.26327 0.25895 0.92932" fovy="44"/>
     <camera name="top_cam" pos="0.36 0 0.72" xyaxes="0 -1 0 1 0 0" fovy="50"/>
 
     <geom name="floor" type="plane" size="1.6 1.6 0.05" pos="0 0 -0.75" material="floor_mat"/>

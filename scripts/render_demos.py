@@ -65,43 +65,45 @@ def _compose_mujoco_frame(
     vlm_ms: float,
     cam1_lbl: str,
     cam2_lbl: str,
+    scale: int = 1,
 ) -> np.ndarray:
-    W, H, SB = 960, 540, 184
+    S = max(1, int(scale))
+    W, H, SB = 960 * S, 540 * S, 184 * S
     canvas = Image.new("RGBA", (W, H), (22, 26, 34, 255))
     vp = Image.fromarray(main_rgb).resize((W - SB, H), Image.Resampling.LANCZOS).convert("RGBA")
     canvas.paste(vp, (SB, 0))
     ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(ov)
-    f_h, f_b, f_s, f_xs = _font(14, True), _font(13, True), _font(12, False), _font(11, False)
+    f_h, f_b, f_s, f_xs = _font(14 * S, True), _font(13 * S, True), _font(12 * S, False), _font(11 * S, False)
 
-    # Left MuJoCo 3.16 Simulate panel
-    d.line([(SB - 1, 0), (SB - 1, H)], fill=(45, 53, 68, 255), width=1)
-    d.rectangle([0, 0, SB - 2, 34], fill=(28, 33, 43, 255))
-    d.text((12, 9), f"MuJoCo {mujoco.__version__}", fill=(241, 245, 249, 255), font=f_h)
-    d.rounded_rectangle([12, 44, SB - 12, 68], radius=6, fill=(22, 101, 52, 210))
-    d.text((22, 49), "State: Run (1.00x)", fill=(220, 252, 231, 255), font=f_b)
+    # Left MuJoCo Simulate panel
+    d.line([(SB - S, 0), (SB - S, H)], fill=(45, 53, 68, 255), width=S)
+    d.rectangle([0, 0, SB - 2 * S, 34 * S], fill=(28, 33, 43, 255))
+    d.text((12 * S, 9 * S), f"MuJoCo {mujoco.__version__}", fill=(241, 245, 249, 255), font=f_h)
+    d.rounded_rectangle([12 * S, 44 * S, SB - 12 * S, 68 * S], radius=6 * S, fill=(22, 101, 52, 210))
+    d.text((22 * S, 49 * S), "State: Run (1.00x)", fill=(220, 252, 231, 255), font=f_b)
 
-    y = 84
+    y = 84 * S
     sections = [
         ("Simulation", [("Time", f"{t_cur:05.2f} / {t_tot:04.1f}s"), ("Step", f"{step_idx}"), ("Rate", "50 Hz servo")]),
         ("Turn-0 LLM", [("Model", model_name[:17]), ("Calls", f"1 ({tok} tok)" if tok > 0 else "1 Turn-0"), ("Latency", f"{vlm_ms:.0f} ms")]),
     ]
     for title, rows in sections:
-        d.text((12, y), title.upper(), fill=(100, 116, 139, 255), font=f_xs)
-        y += 16
-        d.line([(12, y), (SB - 12, y)], fill=(42, 49, 64, 255), width=1)
-        y += 8
+        d.text((12 * S, y), title.upper(), fill=(100, 116, 139, 255), font=f_xs)
+        y += 16 * S
+        d.line([(12 * S, y), (SB - 12 * S, y)], fill=(42, 49, 64, 255), width=S)
+        y += 8 * S
         for k, v in rows:
-            d.text((12, y), k, fill=(148, 163, 184, 255), font=f_s)
+            d.text((12 * S, y), k, fill=(148, 163, 184, 255), font=f_s)
             vw = d.textlength(v, font=f_s)
-            d.text((SB - 12 - vw, y), v, fill=(241, 245, 249, 255), font=f_s)
-            y += 20
-        y += 10
+            d.text((SB - 12 * S - vw, y), v, fill=(241, 245, 249, 255), font=f_s)
+            y += 20 * S
+        y += 10 * S
 
-    d.text((12, y), "ACTIVE PHASE", fill=(100, 116, 139, 255), font=f_xs)
-    y += 16
-    d.line([(12, y), (SB - 12, y)], fill=(42, 49, 64, 255), width=1)
-    y += 10
+    d.text((12 * S, y), "ACTIVE PHASE", fill=(100, 116, 139, 255), font=f_xs)
+    y += 16 * S
+    d.line([(12 * S, y), (SB - 12 * S, y)], fill=(42, 49, 64, 255), width=S)
+    y += 10 * S
     words, lines, cur = phase_txt.split(), [], ""
     for w in words:
         if len(cur + " " + w) <= 22:
@@ -111,49 +113,58 @@ def _compose_mujoco_frame(
     if cur:
         lines.append(cur)
     for ln in lines[:3]:
-        d.text((12, y), ln, fill=(96, 165, 250, 255), font=f_b)
-        y += 18
+        d.text((12 * S, y), ln, fill=(96, 165, 250, 255), font=f_b)
+        y += 18 * S
 
     # Top-right stacked MuJoCo camera sensor insets
-    for y0, pip_arr, lbl in ((12, pip1_rgb, cam1_lbl), (144, pip2_rgb, cam2_lbl)):
-        x0, pw, ph = W - 196, 184, 120
-        d.rounded_rectangle([x0 - 1, y0 - 1, x0 + pw + 1, y0 + ph + 1], radius=6, fill=(15, 20, 28, 235), outline=(51, 65, 85, 255))
-        pip_im = Image.fromarray(pip_arr).resize((pw, ph - 18), Image.Resampling.LANCZOS).convert("RGBA")
-        ov.paste(pip_im, (x0, y0 + 18))
-        d.rectangle([x0, y0, x0 + pw, y0 + 18], fill=(22, 27, 36, 235))
-        d.text((x0 + 7, y0 + 2), lbl, fill=(226, 232, 240, 255), font=f_xs)
+    for y0, pip_arr, lbl in ((12 * S, pip1_rgb, cam1_lbl), (144 * S, pip2_rgb, cam2_lbl)):
+        x0, pw, ph = W - 196 * S, 184 * S, 120 * S
+        d.rounded_rectangle([x0 - S, y0 - S, x0 + pw + S, y0 + ph + S], radius=6 * S, fill=(15, 20, 28, 235), outline=(51, 65, 85, 255), width=S)
+        pip_im = Image.fromarray(pip_arr).resize((pw, ph - 18 * S), Image.Resampling.LANCZOS).convert("RGBA")
+        ov.paste(pip_im, (x0, y0 + 18 * S))
+        d.rectangle([x0, y0, x0 + pw, y0 + 18 * S], fill=(22, 27, 36, 235))
+        d.text((x0 + 7 * S, y0 + 2 * S), lbl, fill=(226, 232, 240, 255), font=f_xs)
 
     # Bottom status bar inside viewport
-    d.rounded_rectangle([SB + 12, H - 38, W - 12, H - 10], radius=8, fill=(15, 20, 28, 210))
-    d.text((SB + 22, H - 31), f"Task: {task_txt}", fill=(241, 245, 249, 255), font=f_s)
+    d.rounded_rectangle([SB + 12 * S, H - 38 * S, W - 12 * S, H - 10 * S], radius=8 * S, fill=(15, 20, 28, 210))
+    d.text((SB + 22 * S, H - 31 * S), f"Task: {task_txt}", fill=(241, 245, 249, 255), font=f_s)
     r_lbl = "jetRUA · MuJoCo Contact Physics"
     rw = d.textlength(r_lbl, font=f_xs)
-    d.text((W - 22 - rw, H - 30), r_lbl, fill=(148, 163, 184, 255), font=f_xs)
+    d.text((W - 22 * S - rw, H - 30 * S), r_lbl, fill=(148, 163, 184, 255), font=f_xs)
 
     return np.asarray(Image.alpha_composite(canvas, ov).convert("RGB"))
 
 
-def _export_mp4_and_gif(frames: list[np.ndarray], fps: int, mp4_path: Path, gif_path: Path, gif_fps: int = 8, gif_w: int = 480, max_colors: int = 64) -> None:
+def _export_mp4_and_gif(
+    frames: list[np.ndarray],
+    fps: int,
+    mp4_path: Path,
+    gif_path: Path,
+    gif_fps: int = 20,
+    gif_w: int = 960,
+    max_colors: int = 256,
+    crf: int = 15,
+) -> None:
     mp4_path.parent.mkdir(parents=True, exist_ok=True)
     gif_path.parent.mkdir(parents=True, exist_ok=True)
     ff = imageio_ffmpeg.get_ffmpeg_exe()
     H, W = frames[0].shape[:2]
     proc = subprocess.Popen(
         [ff, "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-s", f"{W}x{H}", "-pix_fmt", "rgb24",
-         "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "19", str(mp4_path)],
+         "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "slow", "-pix_fmt", "yuv420p", "-crf", str(crf), str(mp4_path)],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     assert proc.stdin is not None
     for fr in frames:
         proc.stdin.write(fr.tobytes())
     proc.stdin.close()
-    proc.wait(timeout=60)
+    proc.wait(timeout=120)
     vf = f"fps={gif_fps},scale={gif_w}:-1:flags=lanczos"
     with tempfile.NamedTemporaryFile(suffix=".png") as pal:
-        subprocess.run([ff, "-y", "-i", str(mp4_path), "-vf", f"{vf},palettegen=max_colors={max_colors}:stats_mode=diff", pal.name],
+        subprocess.run([ff, "-y", "-i", str(mp4_path), "-vf", f"{vf},palettegen=max_colors={max_colors}:stats_mode=full", pal.name],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         subprocess.run([ff, "-y", "-i", str(mp4_path), "-i", pal.name,
-                        "-lavfi", f"{vf}[x];[x][1:v]paletteuse=dither=sierra2_4a", str(gif_path)],
+                        "-lavfi", f"{vf}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", str(gif_path)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
@@ -397,8 +408,11 @@ def render_rebot_demo() -> None:
     arena = RebotArena(width=640, height=480)
     arena.reset(seed=0)
     m, d = arena.model, arena.data
-    persp = mujoco.Renderer(m, 540, 776)
-    pip = mujoco.Renderer(m, 240, 380)
+    m.vis.global_.offwidth = max(int(m.vis.global_.offwidth), 1920)
+    m.vis.global_.offheight = max(int(m.vis.global_.offheight), 1120)
+    m.vis.quality.shadowsize = max(int(m.vis.quality.shadowsize), 4096)
+    persp = mujoco.Renderer(m, 1080, 1552)
+    pip = mujoco.Renderer(m, 408, 736)
     frames: list[np.ndarray] = []
     phase = "Turn-0 LLM · Plan"
     t_tot_est = 8.8
@@ -419,6 +433,7 @@ def render_rebot_demo() -> None:
                 phase_txt=phase, t_cur=arena.ctrl_steps * 0.02, t_tot=t_tot_est,
                 step_idx=arena.ctrl_steps * 10, model_name="Gemini LLM", tok=0, vlm_ms=12.0,
                 cam1_lbl="top_cam · RGB", cam2_lbl="wrist_cam · 50 Hz",
+                scale=2,
             ))
 
     ok, sim_s, msg = arena.run_closed_loop(seed=0, do_reset=False, step_fn=_rec, phase_fn=_set_phase)
@@ -430,8 +445,8 @@ def render_rebot_demo() -> None:
     shot_idx = min(len(frames) - 1, int(len(frames) * 0.42))
     Image.fromarray(frames[shot_idx]).save(ROOT / "docs" / "assets" / "shot_rebot.png")
     _export_mp4_and_gif(
-        frames, 24, ROOT / "docs" / "demos" / "rebot_pick_place.mp4",
-        ROOT / "docs" / "assets" / "demo_rebot.gif", gif_fps=8, gif_w=480, max_colors=64,
+        frames, 25, ROOT / "docs" / "demos" / "rebot_pick_place.mp4",
+        ROOT / "docs" / "assets" / "demo_rebot.gif", gif_fps=16, gif_w=960, max_colors=256, crf=15,
     )
     persp.close(); pip.close(); arena.close()
 
