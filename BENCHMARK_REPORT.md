@@ -30,7 +30,7 @@ Both systems ran against the **exact same live Gemini LLM** (`gemini-ultra-live`
 | Suite / Robot | Script & Artifact | Episodes | Pass Rate | Mean Motion / Wall | Notes |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **Bimanual `i2rt_yam` (`packing` + `shape_sorting`)** | `benchmarks/run_yam_eval.py` → `artifacts/yam_eval.json` | `20` | **`95.0%` (`19/20`)** | `5.16 s` motion (`0.46 s` CPU) | `10/10` packing + `9/10` shape sorting over `±2.5–3.0 cm` randomized spawns using `top_cam` + dual wrist-cam centering + `mink` QP IK |
-| **Seeed `reBot` B601 (`6-DoF` MuJoCo IK Preview)** | `tests/test_universal.py::test_rebot_b601_pick_and_place` | `1` (CI) | **`100%` (`1/1`)** | `8.56 s` motion | `mink` QP IK (`solver="daqp"`) + RGB `top_cam` grasp into tray; simulated preview until real hardware capture is added |
+| **Seeed `reBot` B601 (`6-DoF` MuJoCo IK Preview)** | `tests/test_universal.py::test_rebot_b601_pick_and_place` | `1` (CI) | **`100%` (`1/1`)** | `13.44 s` motion (`18.6 s` w/ LLM) | `mink` QP IK (`solver="daqp"`, `1.15 rad/s` cap) + RGB `top_cam` grasp into tray; simulated preview until real hardware capture is added |
 | **SO-101 Tier-0 Offline 4-Task Gate** | `tests/test_tier0_bench.py` → `artifacts/tier0_bench.json` | `80` | **`92.5%` (`74/80`)** | `8.33s–25.71s` motion | Deterministic OBB grounding + `12 ms` `mj_step` contact dry-run + local CPU auto-retry |
 | **SO-101 Red-Team Adversarial DR** | `tests/test_redteam_dr.py` | `16` | **`87.5%` (`14/16`)** | `< 12 s` batch | High glare (`0.92` spec), low friction (`0.40`), `±2 cm / ±3.5°` camera bump + touching spawns |
 

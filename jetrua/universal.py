@@ -405,10 +405,11 @@ class RebotArena:
         mujoco.mj_step(self.model, self.data, nstep=10)
         self.ctrl_steps += 1
 
-    def _move_smooth(self, q_arm: np.ndarray, grip: float, n_steps: int = 20, settle: int = 10, step_fn: Any = None) -> None:
+    def _move_smooth(self, q_arm: np.ndarray, grip: float, n_steps: int = 28, settle: int = 10, step_fn: Any = None) -> None:
         c0, c1, fn = self.data.ctrl[:8].copy(), np.concatenate([q_arm, [grip, -grip]]), step_fn or self.step_ctrl
-        for i in range(1, n_steps + 1):
-            s = 0.5 - 0.5 * np.cos(np.pi * i / n_steps)
+        n_use = max(n_steps, int(np.ceil(float(np.max(np.abs(q_arm - c0[:6]))) / (1.15 * 0.02))))
+        for i in range(1, n_use + 1):
+            s = 0.5 - 0.5 * np.cos(np.pi * i / n_use)
             fn((1.0 - s) * c0 + s * c1)
         for _ in range(settle):
             fn(c1)
@@ -439,18 +440,18 @@ class RebotArena:
             cx, cy = float(det[key][0]), float(det[key][1])
             if phase_fn:
                 phase_fn(f"Pick {key} cube (mink DAQP)")
-            self._move_smooth(self.solve_mink([cx, cy, 0.14]), 0.042, 20, 8, step_fn)
+            self._move_smooth(self.solve_mink([cx, cy, 0.14]), 0.042, 46, 10, step_fn)
             q_grasp = self.solve_mink([cx, cy, 0.022])
-            self._move_smooth(q_grasp, 0.042, 20, 10, step_fn)
-            self._move_smooth(q_grasp, 0.002, 16, 10, step_fn)
-            self._move_smooth(self.solve_mink([cx, cy, 0.15]), 0.002, 20, 8, step_fn)
+            self._move_smooth(q_grasp, 0.042, 34, 10, step_fn)
+            self._move_smooth(q_grasp, 0.002, 22, 10, step_fn)
+            self._move_smooth(self.solve_mink([cx, cy, 0.15]), 0.002, 34, 8, step_fn)
             if phase_fn:
                 phase_fn(f"Place {key} cube into tray")
-            self._move_smooth(self.solve_mink([tx, place_y, 0.15]), 0.002, 22, 8, step_fn)
+            self._move_smooth(self.solve_mink([tx, place_y, 0.15]), 0.002, 46, 10, step_fn)
             q_pl = self.solve_mink([tx, place_y, 0.042])
-            self._move_smooth(q_pl, 0.002, 18, 10, step_fn)
-            self._move_smooth(q_pl, 0.042, 14, 8, step_fn)
-            self._move_smooth(self.solve_mink([tx, place_y, 0.16]), 0.042, 16, 6, step_fn)
+            self._move_smooth(q_pl, 0.002, 32, 10, step_fn)
+            self._move_smooth(q_pl, 0.042, 20, 8, step_fn)
+            self._move_smooth(self.solve_mink([tx, place_y, 0.16]), 0.042, 28, 8, step_fn)
         ok, msg = self.check_success()
         return ok, round(self.ctrl_steps * 0.02, 2), msg
 

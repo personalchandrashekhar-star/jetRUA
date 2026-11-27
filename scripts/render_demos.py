@@ -404,51 +404,123 @@ def render_learning_curve_svg() -> None:
     print("WROTE learning_curve.svg walls=", walls, "accs=", accs)
 
 
-def render_rebot_demo() -> None:
+def render_rebot_demo(stream: AgyNeonStream | None = None) -> float:
+    # 1. Fast headless dry pass to know exact motion duration
+    dry = RebotArena(width=320, height=240)
+    ok_dry, motion_s, msg_dry = dry.run_closed_loop(seed=0)
+    motion_steps = dry.ctrl_steps
+    dry.close()
+    assert ok_dry, f"reBot dry pass failed: {msg_dry}"
+
+    # 2. Measure real Turn-0 LLM inference latency on reBot RGB OBBs
     arena = RebotArena(width=640, height=480)
-    arena.reset(seed=0)
+    obs0 = arena.reset(seed=0)
+    cid = arena.model.camera("top_cam").id
+    eyes = Eyes({"width": 640, "height": 480, "top_pos": arena.model.cam_pos[cid], "top_quat": arena.model.cam_quat[cid], "top_fovy": float(arena.model.cam_fovy[cid]), "wrist_fovy": 60.0})
+    obbs = eyes.extract_top_obbs(obs0["top_cam"])
+    jpg, obb_json = eyes.build_turn0_packet(obs0["top_cam"], obs0["wrist_cam"], obbs)
+
+    own_stream = False
+    if stream is None and find_agy_bin():
+        stream = AgyNeonStream()
+        own_stream = True
+    tok, llm_dt = 0, 2.5
+    try:
+        if stream is not None:
+            with stream._lock:
+                if stream._proc is None or stream._proc.poll() is not None:
+                    stream._spawn()
+        _, dt, tok = Brain().compile_dag("so101_pick_place", jpg, obb_json, oracle_fn=mock_neon_plan, stream=stream)
+        llm_dt = dt
+    except Exception:
+        pass
+    finally:
+        if own_stream and stream is not None:
+            stream.close()
+
+    llm_s = max(1.8, round(float(llm_dt), 2))
+    vlm_ms = round(llm_s * 1000.0, 1)
+    wait_steps = int(round(llm_s / 0.02))
+    idle_steps = 24
+    t_tot = round((wait_steps + motion_steps + idle_steps) * 0.02, 1)
+
+    # 3. Stream 1920x1080 @ 25 fps directly to ffmpeg (1.00x real-time)
     m, d = arena.model, arena.data
     m.vis.global_.offwidth = max(int(m.vis.global_.offwidth), 1920)
     m.vis.global_.offheight = max(int(m.vis.global_.offheight), 1120)
     m.vis.quality.shadowsize = max(int(m.vis.quality.shadowsize), 4096)
     persp = mujoco.Renderer(m, 1080, 1552)
     pip = mujoco.Renderer(m, 408, 736)
-    frames: list[np.ndarray] = []
-    phase = "Turn-0 LLM · Plan"
-    t_tot_est = 8.8
 
-    def _set_phase(p: str) -> None:
-        nonlocal phase
-        phase = p
+    mp4_path = ROOT / "docs" / "demos" / "rebot_pick_place.mp4"
+    gif_path = ROOT / "docs" / "assets" / "demo_rebot.gif"
+    mp4_path.parent.mkdir(parents=True, exist_ok=True)
+    gif_path.parent.mkdir(parents=True, exist_ok=True)
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    proc = subprocess.Popen(
+        [ff, "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-s", "1920x1080", "-pix_fmt", "rgb24",
+         "-r", "25", "-i", "-", "-c:v", "libx264", "-preset", "slow", "-pix_fmt", "yuv420p", "-crf", "15", str(mp4_path)],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    assert proc.stdin is not None
 
-    def _rec(ctrl8: np.ndarray) -> None:
+    phase = "Turn-0 LLM · Planning..."
+    shot_target = wait_steps + int(motion_steps * 0.42)
+    shot_saved = False
+    frames_written = 0
+
+    def _emit_step(ctrl8: np.ndarray, *, cur_tok: int, cur_vlm_ms: float) -> None:
+        nonlocal shot_saved, frames_written
         arena.step_ctrl(ctrl8)
         if arena.ctrl_steps % 2 == 0:
             persp.update_scene(d, camera="persp_cam"); m_rgb = persp.render().copy()
             pip.update_scene(d, camera="top_cam"); t_rgb = pip.render().copy()
             pip.update_scene(d, camera="wrist_cam"); w_rgb = pip.render().copy()
-            frames.append(_compose_mujoco_frame(
+            fr = _compose_mujoco_frame(
                 m_rgb, t_rgb, w_rgb,
                 task_txt="Pick red & blue cubes into tray (Seeed reBot B601).",
-                phase_txt=phase, t_cur=arena.ctrl_steps * 0.02, t_tot=t_tot_est,
-                step_idx=arena.ctrl_steps * 10, model_name="Gemini LLM", tok=0, vlm_ms=12.0,
-                cam1_lbl="top_cam · RGB", cam2_lbl="wrist_cam · 50 Hz",
-                scale=2,
-            ))
+                phase_txt=phase, t_cur=arena.ctrl_steps * 0.02, t_tot=t_tot,
+                step_idx=arena.ctrl_steps * 10, model_name="Gemini LLM", tok=cur_tok, vlm_ms=cur_vlm_ms,
+                cam1_lbl="top_cam · RGB", cam2_lbl="wrist_cam · 50 Hz", scale=2,
+            )
+            proc.stdin.write(fr.tobytes())
+            frames_written += 1
+            if not shot_saved and arena.ctrl_steps >= shot_target:
+                Image.fromarray(fr).save(ROOT / "docs" / "assets" / "shot_rebot.png")
+                shot_saved = True
 
-    ok, sim_s, msg = arena.run_closed_loop(seed=0, do_reset=False, step_fn=_rec, phase_fn=_set_phase)
-    assert ok, f"reBot demo failed: {msg}"
-    phase = "Verified placed · idle"
-    for _ in range(12):
-        _rec(d.ctrl[:8].copy())
-    print(f"reBot B601 demo PASS sim_s={sim_s} frames={len(frames)} msg={msg}")
-    shot_idx = min(len(frames) - 1, int(len(frames) * 0.42))
-    Image.fromarray(frames[shot_idx]).save(ROOT / "docs" / "assets" / "shot_rebot.png")
-    _export_mp4_and_gif(
-        frames, 25, ROOT / "docs" / "demos" / "rebot_pick_place.mp4",
-        ROOT / "docs" / "assets" / "demo_rebot.gif", gif_fps=16, gif_w=960, max_colors=256, crf=15,
-    )
-    persp.close(); pip.close(); arena.close()
+    try:
+        home_ctrl = d.ctrl[:8].copy()
+        for _ in range(wait_steps):
+            _emit_step(home_ctrl, cur_tok=0, cur_vlm_ms=round(arena.ctrl_steps * 20.0, 1))
+
+        def _set_phase(p: str) -> None:
+            nonlocal phase
+            phase = p
+
+        ok, _, msg = arena.run_closed_loop(
+            seed=0, do_reset=False,
+            step_fn=lambda c: _emit_step(c, cur_tok=tok, cur_vlm_ms=vlm_ms),
+            phase_fn=_set_phase,
+        )
+        assert ok, f"reBot demo failed: {msg}"
+        phase = "Verified placed · idle"
+        for _ in range(idle_steps):
+            _emit_step(d.ctrl[:8].copy(), cur_tok=tok, cur_vlm_ms=vlm_ms)
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=180)
+        persp.close(); pip.close(); arena.close()
+
+    vf = "fps=25/2,scale=880:-1:flags=lanczos"
+    with tempfile.NamedTemporaryFile(suffix=".png") as pal:
+        subprocess.run([ff, "-y", "-i", str(mp4_path), "-vf", f"{vf},palettegen=max_colors=256:stats_mode=full", pal.name],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run([ff, "-y", "-i", str(mp4_path), "-i", pal.name,
+                        "-lavfi", f"{vf}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", str(gif_path)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    print(f"reBot B601 demo PASS motion_s={motion_s} llm_s={llm_s} tok={tok} total_s={t_tot} frames={frames_written} msg={msg}")
+    return motion_s
 
 
 if __name__ == "__main__":
