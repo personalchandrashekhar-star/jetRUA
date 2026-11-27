@@ -1,301 +1,374 @@
 #!/usr/bin/env python3
-"""Render paper-style jetRUA Architecture Map highlighting Cloud Turn-0 vs Local 50Hz runtime."""
+"""Render minimal SANA-style jetRUA Architecture Map via headless Chrome."""
 from __future__ import annotations
 
+import base64
+import io
+import subprocess
+import tempfile
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "assets" / "architecture_map.png"
+CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
-def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    for p in (
-        "/System/Library/Fonts/SFNS.ttf",
-        "/System/Library/Fonts/HelveticaNeue.ttc",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-    ):
-        if Path(p).exists():
-            try:
-                return ImageFont.truetype(p, size=size, index=(1 if bold and p.endswith(".ttc") else 0))
-            except Exception:
-                return ImageFont.truetype(p, size=size)
-    return ImageFont.load_default()
-
-
-def _arrow(d: ImageDraw.ImageDraw, pts: list[tuple[int, int]], fill: tuple[int, int, int] = (55, 65, 81), width: int = 4, head: int = 16) -> None:
-    d.line(pts, fill=fill, width=width)
-    x0, y0 = pts[-2]
-    x1, y1 = pts[-1]
-    dx, dy = x1 - x0, y1 - y0
-    if abs(dx) >= abs(dy):
-        s = 1 if dx > 0 else -1
-        poly = [(x1, y1), (x1 - s * head, y1 - head // 2), (x1 - s * head, y1 + head // 2)]
-    else:
-        s = 1 if dy > 0 else -1
-        poly = [(x1, y1), (x1 - head // 2, y1 - s * head), (x1 + head // 2, y1 - s * head)]
-    d.polygon(poly, fill=fill)
-
-
-def _badge(d: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int, txt: str, fill: tuple[int, int, int], outline: tuple[int, int, int], txt_fill: tuple[int, int, int], fnt: ImageFont.FreeTypeFont) -> None:
-    d.rounded_rectangle([x, y, x + w, y + h], radius=10, fill=fill, outline=outline, width=3)
-    tw = d.textlength(txt, font=fnt)
-    tb = d.textbbox((0, 0), txt, font=fnt)
-    th = tb[3] - tb[1]
-    d.text((x + (w - tw) / 2, y + (h - th) / 2 - 4), txt, fill=txt_fill, font=fnt)
-
-
-def _crop_thumb(path: Path, box: tuple[float, float, float, float], size: tuple[int, int]) -> Image.Image:
-    im = Image.open(path).convert("RGB")
+def _thumb_b64(rel: str, box: tuple[float, float, float, float], size: tuple[int, int] = (180, 140)) -> str:
+    im = Image.open(ROOT / rel).convert("RGB")
     w, h = im.size
-    crop = im.crop((int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h)))
-    return crop.resize(size, Image.Resampling.LANCZOS)
+    crop = im.crop((int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h))).resize(size, Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    crop.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _build_html() -> str:
+    t1 = _thumb_b64("docs/assets/hero_bimanual_yam.png", (0.02, 0.16, 0.49, 0.66))
+    t2 = _thumb_b64("docs/assets/hero_bimanual_yam.png", (0.51, 0.16, 0.98, 0.66))
+    t3 = _thumb_b64("docs/assets/shot_bimanual_yam.png", (0.79, 0.02, 0.99, 0.25))
+    t4 = _thumb_b64("docs/assets/shot_pick_place.png", (0.25, 0.05, 0.85, 0.85))
+
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: 1560px; height: 720px; overflow: hidden;
+    background: #F6F6F2; color: #181C24;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    padding: 22px 26px;
+  }}
+  .board {{
+    position: relative; width: 100%; height: 100%;
+    background: #F6F6F2; border: 1.5px solid #D8D8D0; border-radius: 18px;
+    padding: 22px 26px 20px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }}
+  .flow {{
+    position: relative; display: grid;
+    grid-template-columns: 274px 258px 544px 248px;
+    column-gap: 44px; align-items: center;
+    height: 486px; z-index: 2;
+  }}
+  .col {{ display: flex; flex-direction: column; gap: 11px; height: 100%; justify-content: center; }}
+  .card {{
+    background: #FFFFFF; border: 1.5px solid #D1D5DB; border-radius: 14px;
+    padding: 12px 14px;
+  }}
+  .h {{ font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }}
+  .sub {{ font-size: 12px; color: #6B7280; font-weight: 500; }}
+  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; }}
+
+  /* Inputs */
+  .cams {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0 6px; }}
+  .cams img {{ width: 100%; height: 70px; object-fit: cover; border-radius: 6px; border: 1px solid #E5E7EB; display: block; }}
+  .task-box {{ background: #F1F2EE; border-color: #C7CBC4; }}
+  .priors-box {{ background: #FEF5EA; border: 1.5px solid #E2872C; }}
+  .priors-box .h {{ color: #9A4A0B; }}
+  .pill-row {{ display: flex; flex-wrap: nowrap; gap: 5px; margin-top: 7px; }}
+  .pill {{
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+    padding: 3px 7px; border-radius: 7px; font-size: 11px; font-weight: 600;
+    background: #FFFFFF; border: 1px solid #D1D5DB; color: #1F2937;
+  }}
+
+  /* Indigo Turn-0 Cloud VLM */
+  .vlm-box {{
+    background: #EEF2FF; border: 2px solid #4F46E5; border-radius: 16px;
+    padding: 15px; display: flex; flex-direction: column; gap: 11px;
+  }}
+  .vlm-top {{ display: flex; justify-content: space-between; align-items: center; }}
+  .vlm-box .h {{ color: #312E81; font-size: 15.5px; }}
+  .badge-indigo {{
+    background: #4F46E5; color: #FFFFFF; font-size: 11px; font-weight: 700;
+    padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+  }}
+  .dag-chip {{
+    background: #FFFFFF; border: 1px solid #C7D2FE; border-radius: 9px;
+    padding: 8px 10px; color: #312E81;
+  }}
+
+  /* Sage Local CPU Runtime */
+  .sage-box {{
+    background: #E6EBE4; border: 2px solid #4A5848; border-radius: 18px;
+    padding: 16px 18px; height: 100%;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }}
+  .sage-hd {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }}
+  .sage-hd .h {{ font-size: 18px; color: #182017; }}
+  .sage-pill {{
+    background: #FFFFFF; border: 1px solid #6E7E6B; color: #2B3B29;
+    padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+  }}
+  .stages {{ display: flex; flex-direction: column; gap: 7px; }}
+  .stage {{
+    background: #FFFFFF; border: 1.5px solid #96A394; border-radius: 11px;
+    padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;
+  }}
+  .stage.spine {{ border: 2.5px solid #059669; background: #F5FDF9; }}
+  .stage.spine .st-name {{ color: #065F46; }}
+  .st-name {{ font-size: 14.5px; font-weight: 700; }}
+  .st-tag {{
+    font-size: 11.5px; font-weight: 600; color: #4B5563;
+    background: #F3F4F6; padding: 3px 9px; border-radius: 6px;
+  }}
+  .stage.spine .st-tag {{ background: #D1FAE5; color: #065F46; }}
+  .stage-arrow {{ text-align: center; font-size: 12px; color: #4A5848; line-height: 0.7; font-weight: 700; }}
+
+  .timeline {{
+    display: flex; align-items: center; justify-content: space-between;
+    background: #F4F6F3; border: 1px solid #B7C1B5; border-radius: 10px;
+    padding: 7px 12px; font-size: 11.5px; font-weight: 700;
+  }}
+  .tl-step {{ padding: 3px 8px; border-radius: 6px; }}
+
+  /* Right Outputs */
+  .out-card {{ background: #FFFFFF; border: 1.5px solid #9CA3AF; border-radius: 14px; padding: 14px; }}
+  .out-row {{ display: flex; align-items: center; justify-content: space-between; padding: 7px 0; }}
+  .out-row + .out-row {{ border-top: 1px solid #F3F4F6; margin-top: 4px; padding-top: 10px; }}
+  .chip-g {{ background: #DCFCE7; border-color: #16A34A; color: #14532D; }}
+  .chip-a {{ background: #FFEDD5; border-color: #EA580C; color: #7C2D12; }}
+  .chip-b {{ background: #DBEAFE; border-color: #2563EB; color: #1E3A8A; }}
+
+  /* Feedback lane */
+  .fb-lane {{
+    position: relative; height: 34px; display: flex; align-items: center; justify-content: center;
+    z-index: 4;
+  }}
+  .fb-badge {{
+    background: #FEF5EA; border: 1.5px solid #D97706; color: #9A4A0B;
+    padding: 3px 14px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  }}
+
+  /* Bottom contrast bar */
+  .contrast {{
+    display: grid; grid-template-columns: 1fr 1.25fr; gap: 16px; height: 74px; z-index: 2;
+  }}
+  .cbar {{
+    border-radius: 12px; padding: 10px 18px;
+    display: flex; align-items: center; justify-content: space-between;
+  }}
+  .cbar.repl {{ background: #FEF2F2; border: 1.5px solid #DC2626; }}
+  .cbar.jet {{ background: #ECFDF5; border: 2px solid #059669; }}
+  .cbar .ttl {{ font-size: 14px; font-weight: 700; }}
+  .cbar.repl .ttl {{ color: #991B1B; }}
+  .cbar.jet .ttl {{ color: #065F46; }}
+  .metrics {{ display: flex; gap: 10px; align-items: baseline; }}
+  .m-big {{ font-size: 21px; font-weight: 800; letter-spacing: -0.02em; }}
+  .cbar.repl .m-big {{ color: #B91C1C; }}
+  .cbar.jet .m-big {{ color: #047857; }}
+  .m-sub {{ font-size: 12px; font-weight: 600; color: #4B5563; }}
+
+  svg.arrows {{
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3;
+  }}
+</style></head>
+<body>
+<div class="board" id="board">
+  <svg class="arrows" id="arrows">
+    <defs>
+      <marker id="arr-ind" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M0 1 L9 5 L0 9 z" fill="#4F46E5"/>
+      </marker>
+      <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M0 1 L9 5 L0 9 z" fill="#4A5848"/>
+      </marker>
+      <marker id="arr-amb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M0 1 L9 5 L0 9 z" fill="#D97706"/>
+      </marker>
+    </defs>
+  </svg>
+
+  <div class="flow">
+    <!-- Col 1: Inputs -->
+    <div class="col">
+      <div class="card" id="in-rgb">
+        <div class="h">2×2 MuJoCo RGB</div>
+        <div class="cams">
+          <img src="{t1}"><img src="{t2}">
+          <img src="{t3}"><img src="{t4}">
+        </div>
+        <div class="sub">SO-101 · YAM · LIBERO · OpenUSD</div>
+      </div>
+      <div class="card task-box" id="in-task">
+        <div class="h">Task Instruction</div>
+        <div class="sub" style="margin-top:3px">"Singulate, pick &amp; pack"</div>
+      </div>
+      <div class="card priors-box" id="in-priors">
+        <div class="h">priors.json · Δxy</div>
+        <div class="pill-row">
+          <span class="pill chip-a">FK − OBB</span>
+          <span class="pill">Canary flyby</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Col 2: Turn-0 Cloud VLM -->
+    <div class="col">
+      <div class="vlm-box" id="vlm-box">
+        <div class="vlm-top">
+          <div class="h">Turn-0 Cloud VLM</div>
+          <span class="badge-indigo">1 call/ep</span>
+        </div>
+        <div class="pill-row">
+          <span class="pill">Claude</span>
+          <span class="pill">GPT</span>
+          <span class="pill">Gemini</span>
+          <span class="pill">Ollama</span>
+        </div>
+        <div class="dag-chip mono">{{"op":"pick","parallax":true}}</div>
+        <div class="sub" style="color:#4338CA">t = 0 s only · 0 mid-ep calls</div>
+      </div>
+    </div>
+
+    <!-- Col 3: Local CPU Runtime -->
+    <div class="sage-box" id="sage-box">
+      <div class="sage-hd">
+        <div class="h">Local CPU Runtime</div>
+        <span class="sage-pill">50 Hz · &lt;850 MB · 0 Depth</span>
+      </div>
+      <div class="stages">
+        <div class="stage">
+          <span class="st-name">Eyes · 2-Height Parallax</span>
+          <span class="st-tag">SoM OBB + Δz</span>
+        </div>
+        <div class="stage-arrow">↓</div>
+        <div class="stage">
+          <span class="st-name">d_sandbox · mj_step</span>
+          <span class="st-tag">12 ms collision twin</span>
+        </div>
+        <div class="stage-arrow">↓</div>
+        <div class="stage">
+          <span class="st-name">mink / DLS IK</span>
+          <span class="st-tag">6-DoF QP solver</span>
+        </div>
+        <div class="stage-arrow">↓</div>
+        <div class="stage spine">
+          <span class="st-name">50 Hz Spine</span>
+          <span class="st-tag">Jaw-stall reactive</span>
+        </div>
+      </div>
+      <div class="timeline">
+        <span class="tl-step" style="background:#EEF2FF;color:#312E81">t=0 VLM</span>
+        <span>→</span>
+        <span class="tl-step" style="background:#FFFFFF;border:1px solid #9CA3AF">mj_step twin</span>
+        <span>→</span>
+        <span class="tl-step" style="background:#D1FAE5;color:#065F46">50 Hz × N</span>
+        <span style="color:#065F46">21.1 s</span>
+      </div>
+    </div>
+
+    <!-- Col 4: Outputs + Feedback -->
+    <div class="col">
+      <div class="out-card" id="out-card">
+        <div class="h" style="margin-bottom:8px">Closed-Loop Output</div>
+        <div class="out-row">
+          <span class="sub" style="color:#181C24;font-weight:700">Joint Ctrl</span>
+          <span class="pill chip-g mono">q + jaw @ 50 Hz</span>
+        </div>
+        <div class="out-row">
+          <span class="sub" style="color:#181C24;font-weight:700">Self-Heal</span>
+          <span class="pill chip-a mono">q → FK − OBB</span>
+        </div>
+        <div class="out-row">
+          <span class="sub" style="color:#181C24;font-weight:700">Targets</span>
+          <span class="pill chip-b">Sim &amp; Real</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="fb-lane" id="fb-lane">
+    <div class="fb-badge">q + FK − OBB Residual Feedback → priors.json</div>
+  </div>
+
+  <div class="contrast">
+    <div class="cbar repl">
+      <div>
+        <div class="ttl">Multi-Turn REPL (Same VLM)</div>
+        <div class="sub">5.67 cloud calls/ep · 17,452 tok</div>
+      </div>
+      <div class="metrics">
+        <span class="m-big">8.3%</span>
+        <span class="m-sub">/ 43.0 s</span>
+      </div>
+    </div>
+    <div class="cbar jet">
+      <div>
+        <div class="ttl">jetRUA (Turn-0 + 50 Hz Spine)</div>
+        <div class="sub">1 call/ep · 3,074 tok · 95% YAM · 96.7% LIBERO</div>
+      </div>
+      <div class="metrics">
+        <span class="m-big">83.3%</span>
+        <span class="m-sub">/ 21.1 s</span>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function() {{
+  const board = document.getElementById('board');
+  const svg = document.getElementById('arrows');
+  const br = board.getBoundingClientRect();
+  svg.setAttribute('viewBox', `0 0 ${{br.width}} ${{br.height}}`);
+  const box = (id) => {{
+    const r = document.getElementById(id).getBoundingClientRect();
+    return {{ l: r.left - br.left, r: r.right - br.left, t: r.top - br.top, b: r.bottom - br.top, cx: (r.left + r.right) / 2 - br.left, cy: (r.top + r.bottom) / 2 - br.top }};
+  }};
+  const addPath = (d, stroke, marker, dash) => {{
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('stroke', stroke);
+    p.setAttribute('stroke-width', '2.5');
+    p.setAttribute('fill', 'none');
+    p.setAttribute('marker-end', `url(#${{marker}})`);
+    if (dash) p.setAttribute('stroke-dasharray', dash);
+    svg.appendChild(p);
+  }};
+  const rgb = box('in-rgb'), task = box('in-task'), pri = box('in-priors');
+  const vlm = box('vlm-box'), sage = box('sage-box'), out = box('out-card'), fb = box('fb-lane');
+  const laneY = fb.cy;
+
+  // Inputs (Task/RGB) -> Turn-0 Cloud VLM
+  addPath(`M ${{task.r + 2}} ${{vlm.cy}} L ${{vlm.l - 5}} ${{vlm.cy}}`, '#4F46E5', 'arr-ind');
+  // Turn-0 Cloud VLM -> Local CPU Runtime
+  addPath(`M ${{vlm.r + 2}} ${{vlm.cy}} L ${{sage.l - 5}} ${{vlm.cy}}`, '#4F46E5', 'arr-ind');
+  // Local CPU Runtime -> Outputs
+  addPath(`M ${{sage.r + 2}} ${{out.cy}} L ${{out.l - 5}} ${{out.cy}}`, '#4A5848', 'arr-sage');
+  // Closed-Loop Output -> Feedback lane -> priors.json
+  addPath(`M ${{out.cx}} ${{out.b + 2}} L ${{out.cx}} ${{laneY}} L ${{pri.cx}} ${{laneY}} L ${{pri.cx}} ${{pri.b + 5}}`, '#D97706', 'arr-amb', '6 4');
+}})();
+</script>
+</body></html>"""
 
 
 def build_diagram() -> Path:
-    W, H = 2800, 1500
-    img = Image.new("RGB", (W, H), (244, 244, 241))
-    d = ImageDraw.Draw(img)
-
-    f_title = _font(36, True)
-    f_h2 = _font(28, True)
-    f_h3 = _font(24, True)
-    f_b = _font(22, False)
-    f_s = _font(19, False)
-    f_sb = _font(19, True)
-    f_mono = _font(20, True)
-
-    INK = (24, 28, 36)
-    MUT = (88, 96, 108)
-
-    # Outer paper canvas subtle frame
-    d.rounded_rectangle([18, 18, W - 18, H - 18], radius=24, fill=(244, 244, 241), outline=(212, 212, 206), width=3)
-
-    # ==========================================================
-    # LEFT COLUMN: Prompt + Real 2x2 MuJoCo Eyes + Persistent Memory
-    # ==========================================================
-    # 1. Turn-0 Prompt card
-    d.rounded_rectangle([54, 54, 980, 326], radius=20, fill=(235, 236, 232), outline=(140, 146, 156), width=3)
-    d.text((86, 86), "Turn-0 Prompt", fill=INK, font=f_h2)
-    rows_p = [
-        ("Embodiment:", "Bimanual YAM · SO-101 · LIBERO · OpenUSD"),
-        ("Observation:", "Dual RGB views (zero depth sensors)"),
-        ("Instruction:", "\"Singulate, pick & pack boxes cleanly\""),
-    ]
-    py = 148
-    for k, v in rows_p:
-        d.text((86, py), k, fill=MUT, font=f_sb)
-        kw = int(d.textlength(k, font=f_sb))
-        d.text((86 + kw + 14, py), v, fill=INK, font=f_b)
-        py += 50
-
-    # 2. 2x2 Real MuJoCo Camera Grid + Eyes Local CPU Box
-    d.rounded_rectangle([54, 384, 414, 796], radius=18, fill=(255, 255, 255), outline=(170, 174, 182), width=3)
-    thumbs = [
-        (ROOT / "docs" / "assets" / "hero_bimanual_yam.png", (0.02, 0.16, 0.49, 0.66), (70, 400)),
-        (ROOT / "docs" / "assets" / "hero_bimanual_yam.png", (0.51, 0.16, 0.98, 0.66), (242, 400)),
-        (ROOT / "docs" / "assets" / "shot_bimanual_yam.png", (0.79, 0.02, 0.99, 0.25), (70, 586)),
-        (ROOT / "docs" / "assets" / "shot_pick_place.png", (0.25, 0.05, 0.85, 0.85), (242, 586)),
-    ]
-    for p, box, (tx, ty) in thumbs:
-        img.paste(_crop_thumb(p, box, (156, 160)), (tx, ty))
-    d.text((92, 756), "2×2 Multi-Cam RGB Feeds", fill=MUT, font=f_sb)
-
-    _arrow(d, [(416, 590), (492, 590)], fill=(55, 65, 81), width=4)
-    d.text((424, 542), "Eyes", fill=INK, font=f_sb)
-    d.text((426, 602), "4 ms", fill=MUT, font=f_s)
-
-    d.rounded_rectangle([494, 384, 980, 796], radius=20, fill=(228, 232, 225), outline=(75, 85, 72), width=3)
-    d.text((524, 412), "Eyes · Local CPU", fill=INK, font=f_h2)
-    d.text((524, 452), "CLAHE / HSV + SoM", fill=MUT, font=f_s)
-    _badge(d, 524, 504, 62, 56, "o", (163, 217, 119), (77, 136, 44), INK, f_h2)
-    d.text((606, 508), "Object OBBs", fill=INK, font=f_sb)
-    d.text((606, 536), "2D uv + yaw + xy", fill=MUT, font=f_s)
-
-    _badge(d, 524, 590, 62, 56, "I", (134, 182, 246), (59, 112, 196), INK, f_h2)
-    d.text((606, 594), "SoM Packet", fill=INK, font=f_sb)
-    d.text((606, 622), "JPEG top + wrist", fill=MUT, font=f_s)
-
-    _badge(d, 524, 682, 424, 82, "0 Depth Sensors · 0 MB VRAM", (255, 255, 255), (120, 134, 118), (40, 70, 44), f_sb)
-
-    # 3. Persistent Memory (priors.json flywheel)
-    d.rounded_rectangle([54, 854, 980, 1446], radius=20, fill=(252, 241, 229), outline=(224, 134, 44), width=4)
-    d.text((86, 886), "Persistent Memory · priors.json Flywheel", fill=(166, 78, 12), font=f_h2)
-    d.text((86, 928), "Self-calibrating across episodes on local disk", fill=(130, 82, 34), font=f_s)
-
-    d.text((86, 986), "Extrinsics", fill=INK, font=f_sb)
-    d.text((86, 1016), "(FK − OBB)", fill=MUT, font=f_s)
-    for idx, ch in enumerate(("e₁", "e₂", "e₃", "e₄")):
-        bx = 230 + idx * 78
-        _badge(d, bx, 980, 64, 58, ch, (226, 240, 217), (108, 158, 86), INK, f_sb)
-    _arrow(d, [(548, 1009), (620, 1009)], fill=(166, 78, 12), width=4)
-    _badge(d, 624, 978, 88, 62, "Δxy", (245, 190, 118), (188, 104, 18), INK, f_h2)
-    d.text((730, 984), "Camera residual", fill=INK, font=f_sb)
-    d.text((730, 1012), "FK − OBB rolling avg", fill=MUT, font=f_s)
-
-    # Canary row
-    d.rounded_rectangle([86, 1084, 948, 1228], radius=14, fill=(255, 251, 245), outline=(230, 166, 98), width=2)
-    d.text((112, 1104), "Canary Auto-Promotion (with Rollback Safety)", fill=(166, 78, 12), font=f_sb)
-    _badge(d, 112, 1152, 240, 54, "two_stop (Ep 1)", (255, 255, 255), (180, 184, 192), INK, f_sb)
-    _arrow(d, [(358, 1179), (446, 1179)], fill=(180, 100, 20), width=4)
-    _badge(d, 452, 1152, 260, 54, "single_flyby (Ep 5)", (209, 250, 229), (16, 185, 129), (6, 95, 70), f_sb)
-    d.text((734, 1154), "Ep1: 58% (26.0s)", fill=MUT, font=f_s)
-    d.text((734, 1182), "Ep5: 83% (21.1s)", fill=(6, 95, 70), font=f_sb)
-
-    # Bottom caption in Memory box
-    d.rounded_rectangle([86, 1262, 948, 1410], radius=14, fill=(247, 234, 218), outline=(224, 162, 96), width=2)
-    d.text((112, 1284), "Warm carried priors inject calibrated Δxy & cruise speed", fill=INK, font=f_sb)
-    d.text((112, 1320), "into Turn-0 + 50 Hz servo; Canary reverts to last_good_snapshot", fill=MUT, font=f_s)
-    d.text((112, 1352), "automatically if ≥ 2 misses occur after promotion.", fill=MUT, font=f_s)
-
-    # ==========================================================
-    # CENTER COLUMN: Cloud Turn-0 VLM (top) -> Local 50 Hz Runtime
-    # ==========================================================
-    # 1. Top Indigo Cloud VLM box
-    d.rounded_rectangle([1110, 54, 1860, 408], radius=22, fill=(238, 242, 255), outline=(79, 70, 229), width=4)
-    d.text((1148, 86), "Brain · Turn-0 VLM (Cloud / Remote API)", fill=(55, 48, 163), font=f_h2)
-    d.text((1148, 126), "Called ONCE at t = 0 s per episode — then idle (0 mid-ep calls)", fill=(79, 70, 229), font=f_sb)
-
-    # 1-paste providers row
-    provs = ["Claude", "GPT", "Gemini", "OpenRouter", "Ollama"]
-    px = 1148
-    for pr in provs:
-        pw = int(d.textlength(pr, font=f_sb)) + 34
-        _badge(d, px, 178, pw, 50, pr, (255, 255, 255), (129, 140, 248), (49, 46, 129), f_sb)
-        px += pw + 14
-
-    d.rounded_rectangle([1148, 256, 1822, 374], radius=14, fill=(255, 255, 255), outline=(165, 180, 252), width=2)
-    d.text((1174, 274), "Outputs tiny deterministic JSON DAG (~150 tokens):", fill=MUT, font=f_s)
-    d.text((1174, 314), '{"op":"singulate" -> "pick(parallax=true)" -> "place"}', fill=(49, 46, 129), font=f_mono)
-
-    # Arrow down from Cloud Brain to Local Runtime
-    _arrow(d, [(1485, 408), (1485, 492)], fill=(79, 70, 229), width=5)
-    _badge(d, 1345, 424, 280, 44, "1 Call · Then 100% Local", (238, 242, 255), (79, 70, 229), (49, 46, 129), f_sb)
-
-    # Connectors from Left Column into Cloud Brain & Local Runtime
-    # Prompt -> Cloud Brain
-    _arrow(d, [(980, 186), (1106, 186)], fill=(79, 70, 229), width=4)
-    # Eyes o, I -> Brain AND Local Runtime
-    _arrow(d, [(980, 520), (1046, 520), (1046, 290), (1106, 290)], fill=(59, 112, 196), width=4)
-    _arrow(d, [(980, 620), (1106, 620)], fill=(75, 85, 72), width=4)
-    # Memory Δxy -> Local Runtime AND Cloud Brain
-    _arrow(d, [(980, 1009), (1046, 1009), (1046, 860), (1106, 860)], fill=(188, 104, 18), width=4)
-
-    # 2. Central Sage Box: jetRUA On-Device Local Runtime
-    d.rounded_rectangle([1110, 494, 1860, 1446], radius=22, fill=(228, 232, 225), outline=(71, 82, 69), width=4)
-    d.text((1148, 526), "jetRUA Local Runtime", fill=INK, font=f_title)
-    d.text((1148, 574), "On-Device CPU (< 840 MB RAM · 0 Cloud Blocking)", fill=(62, 74, 60), font=f_sb)
-
-    # Stacked local stages (matching SANA hybrid block visual cadence)
-    layers = [
-        ("d_sandbox Contact Dry-Run (< 2 ms)", "Steps real mj_step on d_sandbox to guard collisions pre-grasp", False),
-        ("2-Height Wrist RGB Parallax (Eyes)", "Baseline Δz wrist triangulation -> recovers 3D Z without depth", False),
-        ("6-DoF QP / Damped-LS IK Solver", "MinK / MuJoCo damped-LS over Menagerie, LIBERO & OpenUSD", False),
-        ("50 Hz Joint & Jaw-Stall Spine", "Continuous contact-reactive grasp & singulate control loop", True),
-    ]
-    ly = 632
-    for title, sub, highlight in layers:
-        fill = (255, 255, 255)
-        border = (5, 150, 105) if highlight else (130, 140, 128)
-        bw = 4 if highlight else 2
-        d.rounded_rectangle([1148, ly, 1742, ly + 102], radius=14, fill=fill, outline=border, width=bw)
-        d.text((1174, ly + 18), title, fill=((6, 95, 70) if highlight else INK), font=f_h3)
-        d.text((1174, ly + 56), sub, fill=MUT, font=f_s)
-        if ly < 960:
-            _arrow(d, [(1445, ly + 102), (1445, ly + 126)], fill=(71, 82, 69), width=3, head=12)
-        ly += 126
-
-    d.text((1764, 800), "× N", fill=INK, font=f_title)
-    d.text((1754, 846), "ticks", fill=MUT, font=f_sb)
-
-    # Bottom Timeline sub-box inside Sage card
-    d.rounded_rectangle([1148, 1164, 1822, 1410], radius=16, fill=(244, 246, 242), outline=(145, 155, 142), width=2)
-    d.text((1174, 1188), "Episode Execution Timeline (Zero Mid-Episode Cloud Freeze)", fill=INK, font=f_sb)
-    _badge(d, 1174, 1236, 178, 56, "t=0: 1 VLM", (238, 242, 255), (79, 70, 229), (49, 46, 129), f_sb)
-    _arrow(d, [(1356, 1264), (1398, 1264)], fill=INK, width=3, head=12)
-    _badge(d, 1402, 1236, 118, 56, "mj_step twin", (255, 255, 255), (107, 114, 128), INK, f_s)
-    _arrow(d, [(1524, 1264), (1564, 1264)], fill=(5, 150, 105), width=3, head=12)
-    for k in range(4):
-        _badge(d, 1568 + k * 58, 1236, 52, 56, "50Hz", (209, 250, 229), (5, 150, 105), (6, 95, 70), _font(15, True))
-    d.line([(1174, 1326), (1794, 1326)], fill=(180, 188, 178), width=2)
-    d.text((1174, 1344), "0.0 s", fill=MUT, font=f_s)
-    d.text((1396, 1344), "7.5 s VLM", fill=MUT, font=f_s)
-    d.text((1686, 1344), "21.1 s done", fill=(6, 95, 70), font=f_sb)
-
-    # ==========================================================
-    # RIGHT COLUMN: Closed-Loop Outputs + RUA Diff + Legend
-    # ==========================================================
-    # Arrows from Local Runtime out to Right Column
-    _arrow(d, [(1860, 740), (1940, 740), (1940, 270), (1962, 270)], fill=(55, 65, 81), width=4)
-    # Self-heal feedback loop down into Memory
-    d.line([(1860, 1020), (1910, 1020), (1910, 1474), (517, 1474)], fill=(217, 119, 6), width=4)
-    _arrow(d, [(517, 1474), (517, 1446)], fill=(217, 119, 6), width=4)
-    _badge(d, 1050, 1450, 420, 38, "Grasp FK Feedback -> priors.json", (252, 241, 229), (217, 119, 6), (146, 64, 14), _font(17, True))
-
-    # 1. Top Right: Curly Brace Outputs
-    # Clean vector curly brace
-    bx = 1972
-    d.arc([bx, 76, bx + 44, 156], 180, 270, fill=INK, width=4)
-    d.line([(bx, 116), (bx, 232)], fill=INK, width=4)
-    d.arc([bx - 36, 212, bx, 272], 0, 90, fill=INK, width=4)
-    d.arc([bx - 36, 272, bx, 332], 270, 360, fill=INK, width=4)
-    d.line([(bx, 312), (bx, 428)], fill=INK, width=4)
-    d.arc([bx, 388, bx + 44, 468], 90, 180, fill=INK, width=4)
-
-    d.text((2024, 58), "Closed-Loop Hardware & Sim Output", fill=INK, font=f_h2)
-    out_rows = [
-        ("50 Hz Ctrl", ["q₁", "q₂", "…", "jaw"], "MuJoCo · LeRobot · LIBERO", (163, 217, 119), (77, 136, 44)),
-        ("Self-Heal", ["FK", "−", "OBB"], "Updates priors.json residual", (245, 190, 118), (188, 104, 18)),
-        ("Footprint", ["0 depth", "<1GB"], "Runs smoothly on CPU laptop", (191, 219, 254), (59, 130, 246)),
-    ]
-    oy = 128
-    for lbl, chips, desc, cfill, cout in out_rows:
-        d.text((2024, oy + 12), lbl, fill=INK, font=f_h3)
-        cx = 2178
-        for ch in chips:
-            cw = max(56, int(d.textlength(ch, font=f_sb)) + 22)
-            _badge(d, cx, oy, cw, 52, ch, cfill, cout, INK, f_sb)
-            cx += cw + 10
-        d.text((2024, oy + 62), desc, fill=MUT, font=f_s)
-        oy += 118
-
-    # 2. Middle Right: How jetRUA Differs from Other RUAs
-    d.rounded_rectangle([1972, 514, 2746, 1054], radius=20, fill=(255, 255, 255), outline=(140, 146, 156), width=3)
-    d.text((2006, 546), "How jetRUA Differs from Other RUAs", fill=INK, font=f_h2)
-
-    # Other RUAs card
-    d.rounded_rectangle([2006, 610, 2712, 804], radius=16, fill=(254, 242, 242), outline=(220, 38, 38), width=2)
-    d.text((2034, 632), "Matched Multi-Turn REPL RUA (Same VLM)", fill=(153, 27, 27), font=f_h3)
-    d.text((2034, 676), "Obs → Cloud VLM → Move → Repeat (5.67 turns/ep)", fill=INK, font=f_b)
-    d.text((2034, 718), "• 8.3% solved (1/12) · 42.95 s wall (35.2 s VLM wait)", fill=MUT, font=f_s)
-    d.text((2034, 750), "• 17,452 tok/ep · 4.7× slower cloud wait per episode", fill=MUT, font=f_s)
-
-    # jetRUA card
-    d.rounded_rectangle([2006, 830, 2712, 1024], radius=16, fill=(236, 253, 245), outline=(5, 150, 105), width=3)
-    d.text((2034, 852), "jetRUA (Turn-0 Compiler + 50 Hz Local Spine)", fill=(6, 95, 70), font=f_h3)
-    d.text((2034, 896), "1 Turn-0 DAG + contact dry-run + 50 Hz local control", fill=INK, font=f_b)
-    d.text((2034, 938), "• 83.3% Ep 5 solved (10.0× higher · 21.10 s total wall)", fill=(6, 95, 70), font=f_sb)
-    d.text((2034, 970), "• 3,074 tok/ep (−82%) · 95% YAM · 96.7% LIBERO", fill=(6, 95, 70), font=f_sb)
-
-    # 3. Bottom Right Legend
-    d.rounded_rectangle([1972, 1102, 2746, 1446], radius=20, fill=(235, 236, 232), outline=(170, 174, 182), width=3)
-    d.text((2006, 1132), "What Runs Where · Execution Boundary", fill=INK, font=f_h2)
-    leg = [
-        ((238, 242, 255), (79, 70, 229), "Cloud / Remote LLM (Turn-0 only · 1 call/ep)"),
-        ((228, 232, 225), (71, 82, 69), "On-Device Local CPU (12 ms twin + 50 Hz servo)"),
-        ((252, 241, 229), (224, 134, 44), "Persistent Local Memory (priors.json flywheel)"),
-        ((209, 250, 229), (5, 150, 105), "Contact-Reactive Feedback (0 depth sensors)"),
-    ]
-    ly = 1190
-    for lf, lo, ltxt in leg:
-        d.rounded_rectangle([2006, ly, 2046, ly + 40], radius=8, fill=lf, outline=lo, width=3)
-        d.text((2068, ly + 6), ltxt, fill=INK, font=f_b)
-        ly += 60
-
-    out_im = img.resize((1600, 857), Image.Resampling.LANCZOS)
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    out_im.save(OUT, quality=95)
-    print("WROTE:", OUT)
+    with tempfile.TemporaryDirectory(prefix="jetrua_arch_") as tmp:
+        html_path = Path(tmp) / "arch.html"
+        raw_png = Path(tmp) / "raw.png"
+        html_path.write_text(_build_html())
+        subprocess.run(
+            [
+                CHROME,
+                "--headless=new",
+                "--disable-gpu",
+                "--window-size=1560,720",
+                "--force-device-scale-factor=2",
+                f"--screenshot={raw_png}",
+                html_path.as_uri(),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        im = Image.open(raw_png).convert("RGB")
+        pad = 16
+        w, h = im.size
+        cropped = im.crop((pad, pad, w - pad, h - pad))
+        cropped.save(OUT, optimize=True)
+    print("WROTE:", OUT, cropped.size)
     return OUT
 
 

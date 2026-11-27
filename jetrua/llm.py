@@ -17,7 +17,7 @@ PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "openai": ("gpt-4.1", "https://api.openai.com/v1/chat/completions"),
     "gemini": ("gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta/models"),
     "local": ("qwen2.5-vl", "http://localhost:11434/v1/chat/completions"),
-    "ultra": ("gemini-4-neon-low", "agy://stream-json"),
+    "ultra": ("gemini-2.5-flash", "gemini-cli://stream-json"),
 }
 
 
@@ -39,7 +39,7 @@ def detect_provider(paste: str) -> tuple[str, str, str]:
     """Infer (provider, api_key, base_url) from a single pasted key or URL."""
     s = paste.strip()
     low = s.lower()
-    if low in ("ultra", "agy", "gemini-ultra"):
+    if low in ("ultra", "agy", "gemini-ultra", "gemini-cli"):
         return "ultra", "ultra", PROVIDER_DEFAULTS["ultra"][1]
     if low in ("ollama", "local", "vllm"):
         return "local", "ollama", PROVIDER_DEFAULTS["local"][1]

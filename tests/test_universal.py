@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 
 import jetrua
 from jetrua.llm import connect, detect_provider
-from jetrua.mcp_server import handle_rpc
+from jetrua.mcp_server import close_state, handle_rpc
 from jetrua.universal import LIBEROAdapter, load_robot_spec
 
 
@@ -81,9 +81,12 @@ def test_openusd_libero_and_lerobot_adapters(tmp_path: Path) -> None:
     stage.GetRootLayer().Save()
 
     h_usdc = jetrua.from_robot(usdc_file)
-    res_usdc = h_usdc.run("pick and lift red cube")
-    assert res_usdc.success is True and "usdc" in res_usdc.robot
-    assert "joints=4" in res_usdc.details and "eyes_top_cam" in res_usdc.details
+    try:
+        res_usdc = h_usdc.run("pick and lift red cube")
+        assert res_usdc.success is True and "usdc" in res_usdc.robot
+        assert "joints=4" in res_usdc.details and "eyes_top_cam" in res_usdc.details
+    finally:
+        h_usdc.close()
 
     # 2. Minimal ASCII .usda stage also executes honestly
     usd_file = tmp_path / "custom_franka.usda"
@@ -93,8 +96,11 @@ def test_openusd_libero_and_lerobot_adapters(tmp_path: Path) -> None:
         '  def PhysicsRevoluteJoint "j3" {}\n  def PhysicsRevoluteJoint "j4" {}\n}\n'
     )
     h_usd = jetrua.from_robot(usd_file)
-    res_usd = h_usd.run("reach target")
-    assert res_usd.success is True and "usd" in res_usd.robot and "joints=4" in res_usd.details
+    try:
+        res_usd = h_usd.run("reach target")
+        assert res_usd.success is True and "usd" in res_usd.robot and "joints=4" in res_usd.details
+    finally:
+        h_usd.close()
 
     spec = load_robot_spec("so101")
     spec["env"].close()
@@ -173,6 +179,7 @@ def test_mcp_stdio_rpc_roundtrip() -> None:
     assert json.loads(dry["result"]["content"][0]["text"])["reachable"] is True
     obs = handle_rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "jetrua_observe", "arguments": {"seed": 0}}})
     assert len(json.loads(obs["result"]["content"][0]["text"])["obbs"]) >= 1
+    close_state()
 
 
 @pytest.mark.skipif(not (ROOT / ".libero-venv" / "bin" / "python").exists(), reason="no .libero-venv")

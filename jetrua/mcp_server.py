@@ -1,6 +1,7 @@
 """Minimal stdio JSON-RPC 2.0 MCP server exposing jetRUA to Claude Code, Codex & Cursor."""
 from __future__ import annotations
 
+import gc
 import json
 import sys
 from typing import Any
@@ -29,6 +30,18 @@ TOOLS = [
 ]
 
 
+_STATE: dict[str, Any] = {}
+
+
+def close_state() -> None:
+    """Release any cached environments or harnesses held by the MCP server."""
+    for key in list(_STATE):
+        obj = _STATE.pop(key)
+        if hasattr(obj, "close"):
+            obj.close()
+    gc.collect()
+
+
 def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
     mid, method, params = req.get("id"), req.get("method"), req.get("params") or {}
     if method == "notifications/initialized":
@@ -51,10 +64,12 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                 info["env"].close()
         elif name == "jetrua_observe":
             env = SO101BenchEnv(args.get("task") if args.get("task") in TASKS else "so101_pick_place")
-            obs = env.reset(seed=int(args.get("seed", 0)))
-            obbs = Eyes(env.nominal_cameras()).extract_top_obbs(obs["top_rgb"])
-            env.close()
-            payload = {"obbs": obbs}
+            try:
+                obs = env.reset(seed=int(args.get("seed", 0)))
+                obbs = Eyes(env.nominal_cameras()).extract_top_obbs(obs["top_rgb"])
+                payload = {"obbs": obbs}
+            finally:
+                env.close()
         elif name == "jetrua_dryrun_12ms":
             env = SO101BenchEnv("so101_pick_place")
             try:
@@ -71,10 +86,11 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                 env.close()
         elif name == "jetrua_run_task":
             h = Harness.from_robot(args["robot"])
-            r = h.run(args.get("instruction", "so101_pick_place"), seed=int(args.get("seed", 0)))
-            payload = r.__dict__
-            if isinstance(h.backend, dict) and "env" in h.backend and hasattr(h.backend["env"], "close"):
-                h.backend["env"].close()
+            try:
+                r = h.run(args.get("instruction", "so101_pick_place"), seed=int(args.get("seed", 0)))
+                payload = r.__dict__
+            finally:
+                h.close()
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Unknown tool: {name}"}}
         res = {"content": [{"type": "text", "text": json.dumps(payload, indent=2)}]}

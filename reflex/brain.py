@@ -1,4 +1,4 @@
-"""Gemini Ultra Turn-0 DAG compiler + async Hydrogen watchdog + Canary priors.json."""
+"""Turn-0 DAG compiler + async calibration watchdog + Canary priors.json."""
 from __future__ import annotations
 
 import base64, copy, json, os, re, shutil, subprocess, tempfile, threading, time, urllib.request
@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Any
 import numpy as np
 
-REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-4-neon-low")
-REFLEX_WATCHDOG_MODEL = os.environ.get("REFLEX_WATCHDOG_MODEL", "gemini-4-hydrogen")
+REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-2.5-flash")
+REFLEX_WATCHDOG_MODEL = os.environ.get("REFLEX_WATCHDOG_MODEL", "gemini-2.5-flash")
 VALID_OPS = ("singulate", "pick", "place", "sweep")
 
 NEON_SYSTEM_PROMPT = (
@@ -35,10 +35,10 @@ class AgyNeonStream:
         if not agy:
             raise FileNotFoundError("agy CLI not found")
         self.close_proc()
+        cmd = [agy, "--dangerously-skip-permissions", *(["--model", os.environ["AGY_MODEL"]] if os.environ.get("AGY_MODEL") else []),
+               "--effort", "low", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]
         self._proc = subprocess.Popen(
-            [agy, "--dangerously-skip-permissions", "--model", self.model, "--effort", "low",
-             "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"],
-            cwd=self._cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+            cmd, cwd=self._cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
         )
         self.turns, self.prev_usage = 0, {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
         self._update_delta((self._send_raw(f"{NEON_SYSTEM_PROMPT}\nReply ONLY {{\"ready\":true}}.")).get("usage") or {})
@@ -192,7 +192,7 @@ def save_priors(path: Path, priors: dict[str, Any]) -> None:
 
 
 class Brain:
-    """Turn-0 Gemini Neon planner + off-path Hydrogen Canary compiler."""
+    """Turn-0 VLM planner + off-path Canary priors compiler."""
 
     def __init__(self, priors_path: Path | None = None, model: str | None = None) -> None:
         self.priors_path = priors_path or (Path(__file__).resolve().parent.parent / "priors.json")
@@ -235,7 +235,7 @@ class Brain:
             return parse_and_clamp_dag(txt, task, obb_json), time.perf_counter() - t0, tok
         if oracle_fn is not None:
             dag = parse_and_clamp_dag(oracle_fn(task, obb_json, self.priors.get("active")), task, obb_json)
-            self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "mock-neon", "raw": json.dumps(dag), "source": "mock"}
+            self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "mock-turn0", "raw": json.dumps(dag), "source": "mock"}
             return dag, time.perf_counter() - t0, 0
         return {"task": task, "steps": []}, time.perf_counter() - t0, 0
 

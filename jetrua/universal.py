@@ -68,6 +68,7 @@ class BimanualYAMArena:
         self.l_jnt = ("L_joint1", "L_joint2", "L_joint3", "L_joint4", "L_joint5", "L_joint6")
         self.r_jnt = ("R_joint1", "R_joint2", "R_joint3", "R_joint4", "R_joint5", "R_joint6")
         self.ctrl_steps = 0
+        self.last_cam_poses: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._freeze_dofs = self._collect_freeze_dofs()
 
     def _collect_freeze_dofs(self) -> list[int]:
@@ -130,17 +131,19 @@ class BimanualYAMArena:
         p = cam_pos + ((z_plane - cam_pos[2]) / denom) * d_world
         return np.array([float(p[0]), float(p[1]), float(z_plane)], dtype=np.float64)
 
-    def detect_targets_from_rgb(self) -> dict[str, np.ndarray]:
+    def detect_targets_from_rgb(self, top_rgb: np.ndarray | None = None) -> dict[str, np.ndarray]:
         """Segment mint, coral, gold, and cardboard strictly from top_cam RGB (no xpos)."""
-        self.renderer.update_scene(self.data, camera="top_cam")
-        top_rgb = self.renderer.render().copy()
+        if top_rgb is None:
+            self.renderer.update_scene(self.data, camera="top_cam")
+            top_rgb = self.renderer.render().copy()
         hsv = cv2.cvtColor(top_rgb, cv2.COLOR_RGB2HSV)
         ker = np.ones((3, 3), np.uint8)
+        scale = (self.width * self.height) / (640.0 * 480.0)
         detected: dict[str, np.ndarray] = {}
         for label, (lo, hi) in _YAM_HSV_RANGES.items():
             mask = cv2.morphologyEx(cv2.inRange(hsv, lo, hi), cv2.MORPH_OPEN, ker)
             cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            min_area = 2000.0 if label == "cardboard" else 120.0
+            min_area = (2000.0 if label == "cardboard" else 120.0) * scale
             best = max((c for c in cnts if cv2.contourArea(c) >= min_area), key=cv2.contourArea, default=None)
             if best is not None:
                 mom = cv2.moments(best)
@@ -148,20 +151,55 @@ class BimanualYAMArena:
                 detected[label] = self._project_pixel(u, v, _YAM_TOP_CAM_POS, _YAM_TOP_CAM_ROT, _YAM_TOP_CAM_FOVY, 0.022)
         return detected
 
+    def _detect_sort_slots_from_rgb(self, top_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+        """Detect empty sort_board slot XY centers from top_cam RGB."""
+        hsv = cv2.cvtColor(top_rgb, cv2.COLOR_RGB2HSV)
+        scale = (self.width * self.height) / (640.0 * 480.0)
+        ker = np.ones((3, 3), np.uint8)
+        board_mask = cv2.morphologyEx(((hsv[:, :, 1] < 45) & (hsv[:, :, 2] > 180)).astype(np.uint8) * 255, cv2.MORPH_CLOSE, ker)
+        b_cnts, _ = cv2.findContours(board_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        board_cnt = max((c for c in b_cnts if cv2.contourArea(c) >= 1800.0 * scale), key=cv2.contourArea, default=None)
+        if board_cnt is None:
+            return None
+        roi = np.zeros(hsv.shape[:2], dtype=np.uint8)
+        cv2.drawContours(roi, [board_cnt], -1, 255, -1)
+        slot_mask = cv2.morphologyEx(((hsv[:, :, 1] < 65) & (hsv[:, :, 2] < 135) & (roi > 0)).astype(np.uint8) * 255, cv2.MORPH_OPEN, ker)
+        s_cnts, _ = cv2.findContours(slot_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        slots: list[np.ndarray] = []
+        for c in s_cnts:
+            area = cv2.contourArea(c)
+            if 60.0 * scale <= area <= 1500.0 * scale:
+                mom = cv2.moments(c)
+                u, v = (mom["m10"] / mom["m00"], mom["m01"] / mom["m00"]) if mom["m00"] > 1e-6 else cv2.minAreaRect(c)[0]
+                slots.append(self._project_pixel(u, v, _YAM_TOP_CAM_POS, _YAM_TOP_CAM_ROT, _YAM_TOP_CAM_FOVY, 0.0245)[:2])
+        pos_y = [s for s in slots if s[1] > 0.0]
+        neg_y = [s for s in slots if s[1] < 0.0]
+        if pos_y and neg_y:
+            return min(pos_y, key=lambda p: p[0]), min(neg_y, key=lambda p: p[0])
+        mom = cv2.moments(board_cnt)
+        if mom["m00"] <= 1e-6:
+            return None
+        bxy = self._project_pixel(mom["m10"] / mom["m00"], mom["m01"] / mom["m00"], _YAM_TOP_CAM_POS, _YAM_TOP_CAM_ROT, _YAM_TOP_CAM_FOVY, 0.024)[:2]
+        return np.array([bxy[0] - 0.042, bxy[1] + 0.048]), np.array([bxy[0] - 0.042, bxy[1] - 0.048])
+
     def _refine_from_wrist_cam(
-        self, cam_name: str, color_key: str, approx_z: float, fallback_xy: np.ndarray, l_shape_bar: bool = False
+        self, cam_name: str, color_key: str, approx_z: float, fallback_xy: np.ndarray, l_shape_bar: bool = False,
+        rgb: np.ndarray | None = None, cam_pos: np.ndarray | None = None, cam_rot: np.ndarray | None = None,
     ) -> np.ndarray:
-        self.renderer.update_scene(self.data, camera=cam_name)
-        hsv = cv2.cvtColor(self.renderer.render().copy(), cv2.COLOR_RGB2HSV)
+        if rgb is None:
+            self.renderer.update_scene(self.data, camera=cam_name)
+            rgb = self.renderer.render().copy()
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
         lo, hi = _YAM_HSV_RANGES[color_key]
+        scale = (self.width * self.height) / (640.0 * 480.0)
         mask = cv2.morphologyEx(cv2.inRange(hsv, lo, hi), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        big = max((c for c in cnts if cv2.contourArea(c) >= 200.0), key=cv2.contourArea, default=None)
+        big = max((c for c in cnts if cv2.contourArea(c) >= 200.0 * scale), key=cv2.contourArea, default=None)
         if big is None:
             return fallback_xy
         cid = self.model.camera(cam_name).id
-        cam_pos = self.data.cam_xpos[cid].copy()
-        cam_rot = self.data.cam_xmat[cid].reshape(3, 3).copy()
+        cam_pos = self.data.cam_xpos[cid].copy() if cam_pos is None else cam_pos
+        cam_rot = self.data.cam_xmat[cid].reshape(3, 3).copy() if cam_rot is None else cam_rot
         fovy = float(self.model.cam_fovy[cid])
         if l_shape_bar:
             pts = big.reshape(-1, 2)
@@ -218,47 +256,36 @@ class BimanualYAMArena:
         q_r = np.array([cfg.q[m.joint(n).qposadr[0]] for n in self.r_jnt], dtype=np.float64)
         return q_l, q_r
 
-    def solve_arm_ik(self, side: str, target_xyz: np.ndarray) -> np.ndarray:
-        jnts = self.l_jnt if side == "left" else self.r_jnt
-        sid = self.model.site(f"{side}_tcp").id
-        qadr = np.array([self.model.joint(n).qposadr[0] for n in jnts], dtype=int)
-        vadr = np.array([self.model.joint(n).dofadr[0] for n in jnts], dtype=int)
-        lo = np.array([self.model.jnt_range[self.model.joint(n).id, 0] for n in jnts])
-        hi = np.array([self.model.jnt_range[self.model.joint(n).id, 1] for n in jnts])
-        d_tmp = mujoco.MjData(self.model)
-        d_tmp.qpos[:] = self.data.qpos
-        q = d_tmp.qpos[qadr].copy()
-        jp, jr = np.zeros((3, self.model.nv)), np.zeros((3, self.model.nv))
-        for _ in range(45):
-            d_tmp.qpos[qadr] = q
-            mujoco.mj_forward(self.model, d_tmp)
-            err = target_xyz - d_tmp.site_xpos[sid]
-            if float(np.linalg.norm(err)) < 0.003:
-                break
-            mujoco.mj_jacSite(self.model, d_tmp, jp, jr, sid)
-            J = jp[:, vadr]
-            q = np.clip(q + np.clip(J.T @ np.linalg.solve(J @ J.T + 1e-3 * np.eye(3), err), -0.2, 0.2), lo, hi)
-        return q
-
     def step_ctrl(self, ctrl12: np.ndarray) -> None:
         self.data.ctrl[:] = np.clip(ctrl12, self.model.actuator_ctrlrange[:, 0], self.model.actuator_ctrlrange[:, 1])
         mujoco.mj_step(self.model, self.data, nstep=10)
         self.ctrl_steps += 1
 
-    def _move_smooth(self, q_l: np.ndarray, f_l: float, q_r: np.ndarray, f_r: float, n_steps: int = 18, settle: int = 10) -> None:
+    def _move_smooth(
+        self, q_l: np.ndarray, f_l: float, q_r: np.ndarray, f_r: float, n_steps: int = 18, settle: int = 10,
+        step_fn: Any = None,
+    ) -> None:
         c0 = self.data.ctrl[:14].copy()
         c1 = np.concatenate([q_l, [f_l], q_r, [f_r]])
+        fn = step_fn or self.step_ctrl
         for i in range(1, n_steps + 1):
             s = 0.5 - 0.5 * np.cos(np.pi * i / n_steps)
-            self.step_ctrl((1.0 - s) * c0 + s * c1)
+            fn((1.0 - s) * c0 + s * c1)
         for _ in range(settle):
-            self.step_ctrl(c1)
+            fn(c1)
+
+    def cam_poses(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        return {
+            cam: (self.data.cam_xpos[self.model.camera(cam).id].copy(), self.data.cam_xmat[self.model.camera(cam).id].reshape(3, 3).copy())
+            for cam in ("left_wrist_cam", "right_wrist_cam")
+        }
 
     def observe(self) -> dict[str, Any]:
         imgs = {}
         for cam in ("persp_cam", "top_cam", "left_wrist_cam", "right_wrist_cam"):
             self.renderer.update_scene(self.data, camera=cam)
             imgs[cam] = self.renderer.render().copy()
+        self.last_cam_poses = self.cam_poses()
         return {**imgs, "qpos": self.data.qpos[:14].copy()}
 
     def check_success(self) -> tuple[bool, str]:
@@ -277,14 +304,23 @@ class BimanualYAMArena:
         ok = bool(dc <= 0.055 and dg <= 0.055 and sc[2] >= 0.015 and sg[2] >= 0.015)
         return ok, f"dc={dc:.3f} dg={dg:.3f} sc={sc.round(3).tolist()} sg={sg.round(3).tolist()}"
 
-    def run_closed_loop(self, task: str | None = None, seed: int = 0, do_reset: bool = True) -> tuple[bool, float, str]:
+    def run_closed_loop(
+        self, task: str | None = None, seed: int = 0, do_reset: bool = True,
+        step_fn: Any = None, observe_fn: Any = None, phase_fn: Any = None,
+    ) -> tuple[bool, float, str]:
         """RGB-only closed-loop bimanual pick-and-place using mink QP IK and wrist-cam centering."""
         if task is not None:
             self.task = task if task in ("packing", "shape_sorting") else "packing"
         if do_reset:
             self.reset(seed=seed)
 
-        det = self.detect_targets_from_rgb()
+        obs0 = observe_fn() if observe_fn is not None else None
+        top_rgb = obs0["top_rgb"] if obs0 is not None else None
+        if top_rgb is None:
+            self.renderer.update_scene(self.data, camera="top_cam")
+            top_rgb = self.renderer.render().copy()
+
+        det = self.detect_targets_from_rgb(top_rgb=top_rgb)
         if self.task == "packing":
             if not all(k in det for k in ("mint", "coral", "cardboard")):
                 return False, round(self.ctrl_steps * 0.02, 2), f"missing_rgb_targets:{list(det)}"
@@ -293,21 +329,35 @@ class BimanualYAMArena:
             r_place = np.array([box_xy[0] - 0.030, box_xy[1] - 0.028, 0.040], dtype=np.float64)
             l_col, r_col, l_z, r_z, l_wz, r_wz, hov_dx = "mint", "coral", 0.022, 0.020, 0.033, 0.029, 0.0
         else:
-            if not all(k in det for k in ("coral", "gold")):
+            slots = self._detect_sort_slots_from_rgb(top_rgb)
+            if not all(k in det for k in ("coral", "gold")) or slots is None:
                 return False, round(self.ctrl_steps * 0.02, 2), f"missing_rgb_targets:{list(det)}"
+            l_slot, r_slot = slots
             l_xy, r_xy = det["coral"][:2], det["gold"][:2]
             l_col, r_col, l_z, r_z, l_wz, r_wz, hov_dx = "coral", "gold", 0.016, 0.014, 0.014, 0.014, -0.035
 
         # 1. Hover at z=0.14 for wrist-cam fine centering
+        if phase_fn:
+            phase_fn("Hover & center wrist cams")
         ql, qr = self.solve_bimanual_mink([l_xy[0] + hov_dx, l_xy[1], 0.14], [r_xy[0] + hov_dx, r_xy[1], 0.14])
-        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=20, settle=12)
+        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=20, settle=12, step_fn=step_fn)
 
-        l_ref = self._refine_from_wrist_cam("left_wrist_cam", l_col, l_wz, l_xy, l_shape_bar=(self.task == "shape_sorting"))
-        r_ref = self._refine_from_wrist_cam("right_wrist_cam", r_col, r_wz, r_xy)
+        obs_w = observe_fn() if observe_fn is not None else None
+        poses = (obs_w or {}).get("cam_poses") or {}
+        l_cp, l_cr = poses.get("left_wrist_cam", (None, None))
+        r_cp, r_cr = poses.get("right_wrist_cam", (None, None))
+        l_ref = self._refine_from_wrist_cam(
+            "left_wrist_cam", l_col, l_wz, l_xy, l_shape_bar=(self.task == "shape_sorting"),
+            rgb=(obs_w or {}).get("left_wrist_rgb"), cam_pos=l_cp, cam_rot=l_cr,
+        )
+        r_ref = self._refine_from_wrist_cam(
+            "right_wrist_cam", r_col, r_wz, r_xy,
+            rgb=(obs_w or {}).get("right_wrist_rgb"), cam_pos=r_cp, cam_rot=r_cr,
+        )
 
         if self.task == "packing":
             r_l = _rot_z_down(-45.0) if (l_ref[0] > 0.100 and l_ref[1] < 0.132) else _YAM_R_DOWN
-            r_r = _YAM_R_DOWN
+            r_r = _rot_z_down(90.0) if (r_ref[0] > 0.100 and r_ref[1] > -0.132) else _YAM_R_DOWN
             l_site_xy, r_site_xy = l_ref, r_ref
             r_l_place = _YAM_R_DOWN
         else:
@@ -316,27 +366,33 @@ class BimanualYAMArena:
             l_off = (r_l @ _YAM_TIP_OFFSET)[:2]
             l_site_xy = l_ref - l_off
             r_site_xy = r_ref
-            l_place = np.array([0.158 - l_off[0], 0.048 - l_off[1], 0.048], dtype=np.float64)
-            r_place = np.array([0.158, -0.048, 0.048], dtype=np.float64)
+            l_place = np.array([l_slot[0] - l_off[0], l_slot[1] - l_off[1], 0.048], dtype=np.float64)
+            r_place = np.array([r_slot[0], r_slot[1], 0.048], dtype=np.float64)
             r_l_place = r_l
 
         # 2. Align over refined target -> two-stage vertical descent -> pinch grasp -> lift
+        if phase_fn:
+            phase_fn("Descend & pinch grasp")
         for z_l, z_r, n_st, stl in ((0.14, 0.14, 14, 10), (0.065, 0.065, 14, 8), (l_z, r_z, 16, 12)):
             ql, qr = self.solve_bimanual_mink([l_site_xy[0], l_site_xy[1], z_l], [r_site_xy[0], r_site_xy[1], z_r], r_l, r_r)
-            self._move_smooth(ql, 0.037, qr, 0.037, n_steps=n_st, settle=stl)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=16, settle=10)
+            self._move_smooth(ql, 0.037, qr, 0.037, n_steps=n_st, settle=stl, step_fn=step_fn)
+        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=16, settle=10, step_fn=step_fn)
 
+        if phase_fn:
+            phase_fn("Lift & transfer")
         ql, qr = self.solve_bimanual_mink([l_site_xy[0], l_site_xy[1], 0.14], [r_site_xy[0], r_site_xy[1], 0.14], r_l, r_r)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=18, settle=8)
+        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=18, settle=8, step_fn=step_fn)
 
         # 3. Transfer -> lower -> release -> retract
         ql, qr = self.solve_bimanual_mink([l_place[0], l_place[1], 0.14], [r_place[0], r_place[1], 0.14], r_l_place, _YAM_R_DOWN)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=22, settle=10)
+        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=22, settle=10, step_fn=step_fn)
+        if phase_fn:
+            phase_fn("Place & release")
         ql, qr = self.solve_bimanual_mink(l_place, r_place, r_l_place, _YAM_R_DOWN)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=16, settle=10)
-        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=14, settle=8)
+        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=16, settle=10, step_fn=step_fn)
+        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=14, settle=8, step_fn=step_fn)
         ql, qr = self.solve_bimanual_mink([l_place[0], l_place[1], 0.14], [r_place[0], r_place[1], 0.14], r_l_place, _YAM_R_DOWN)
-        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=14, settle=6)
+        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=14, settle=6, step_fn=step_fn)
 
         ok, msg = self.check_success()
         return ok, round(self.ctrl_steps * 0.02, 2), msg
@@ -349,42 +405,35 @@ class BimanualYAMArena:
         self.renderer.close()
 
 
-def _usd_axis_str(axis_token: str | None, default: str) -> str:
-    return {"X": "1 0 0", "Y": "0 1 0", "Z": "0 0 1"}.get(str(axis_token or "").upper(), default)
-
-
 def _usd_link_geoms(prim: Any, mass_attr: float | None, default_len: float) -> list[str]:
-    """Convert UsdGeom shapes under a link prim into MuJoCo visual/non-colliding geoms."""
+    """Convert UsdGeom shapes under a link prim into non-colliding MuJoCo geoms."""
     from pxr import Usd, UsdGeom  # type: ignore
 
     geoms: list[str] = []
-    candidates = [prim] + [c for c in prim.GetChildren() if "Joint" not in c.GetTypeName() and not c.IsA(UsdGeom.Xform)]
-    for gp in candidates:
+    rgba = 'contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"'
+    for gp in [prim, *(c for c in prim.GetChildren() if "Joint" not in c.GetTypeName() and not c.IsA(UsdGeom.Xform))]:
         m_str = f' mass="{mass_attr:.4f}"' if (mass_attr and not geoms) else ""
         if gp.IsA(UsdGeom.Cube):
             sz = float(UsdGeom.Cube(gp).GetSizeAttr().Get() or 0.05) / 2.0
-            geoms.append(f'<geom type="box" size="{sz:.4f} {sz:.4f} {sz:.4f}"{m_str} contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>')
+            geoms.append(f'<geom type="box" size="{sz:.4f} {sz:.4f} {sz:.4f}"{m_str} {rgba}/>')
         elif gp.IsA(UsdGeom.Sphere):
             r = float(UsdGeom.Sphere(gp).GetRadiusAttr().Get() or 0.025)
-            geoms.append(f'<geom type="sphere" size="{r:.4f}"{m_str} contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>')
-        elif gp.IsA(UsdGeom.Capsule):
-            cap = UsdGeom.Capsule(gp)
-            r = float(cap.GetRadiusAttr().Get() or 0.020)
-            h = float(cap.GetHeightAttr().Get() or default_len) / 2.0
-            geoms.append(f'<geom type="capsule" size="{r:.4f} {h:.4f}" pos="0 0 {h:.4f}"{m_str} contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>')
-        elif gp.IsA(UsdGeom.Cylinder):
-            cyl = UsdGeom.Cylinder(gp)
-            r = float(cyl.GetRadiusAttr().Get() or 0.022)
-            h = float(cyl.GetHeightAttr().Get() or default_len) / 2.0
-            geoms.append(f'<geom type="cylinder" size="{r:.4f} {h:.4f}" pos="0 0 {h:.4f}"{m_str} contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>')
+            geoms.append(f'<geom type="sphere" size="{r:.4f}"{m_str} {rgba}/>')
+        elif gp.IsA(UsdGeom.Capsule) or gp.IsA(UsdGeom.Cylinder):
+            kind = "capsule" if gp.IsA(UsdGeom.Capsule) else "cylinder"
+            cls = UsdGeom.Capsule if kind == "capsule" else UsdGeom.Cylinder
+            sh = cls(gp)
+            r = float(sh.GetRadiusAttr().Get() or (0.020 if kind == "capsule" else 0.022))
+            h = float(sh.GetHeightAttr().Get() or default_len) / 2.0
+            geoms.append(f'<geom type="{kind}" size="{r:.4f} {h:.4f}" pos="0 0 {h:.4f}"{m_str} {rgba}/>')
         elif gp.IsA(UsdGeom.Boundable) and gp != prim:
             ext = UsdGeom.Boundable(gp).ComputeExtent(Usd.TimeCode.Default())
             if ext and len(ext) == 2:
                 half = np.maximum(np.abs(np.array(ext[1]) - np.array(ext[0])) / 2.0, 0.008)
-                geoms.append(f'<geom type="box" size="{half[0]:.4f} {half[1]:.4f} {half[2]:.4f}"{m_str} contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>')
+                geoms.append(f'<geom type="box" size="{half[0]:.4f} {half[1]:.4f} {half[2]:.4f}"{m_str} {rgba}/>')
     if not geoms:
         m_str = f' mass="{mass_attr:.4f}"' if mass_attr else ' mass="0.4"'
-        geoms.append(f'<geom type="capsule" fromto="0 0 0 0 0 {default_len:.4f}" size="0.020"{m_str} contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>')
+        geoms.append(f'<geom type="capsule" fromto="0 0 0 0 0 {default_len:.4f}" size="0.020"{m_str} {rgba}/>')
     return geoms
 
 
@@ -398,81 +447,49 @@ def _parse_usd_with_pxr(usd_path: Path) -> list[dict[str, Any]]:
     if stage is None:
         raise ValueError(f"Failed to open OpenUSD stage {usd_path}")
 
-    joint_prims = [
-        p for p in stage.Traverse()
-        if p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint) or "Joint" in p.GetTypeName()
-    ]
-    if not joint_prims:
-        joint_prims = [
-            p for p in stage.Traverse()
-            if p.IsA(UsdGeom.Xform) and re.match(r"^(joint|shoulder|elbow|wrist)", p.GetName(), re.I)
-        ]
+    j_prims = [p for p in stage.Traverse() if p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint) or "Joint" in p.GetTypeName()]
+    if not j_prims:
+        j_prims = [p for p in stage.Traverse() if p.IsA(UsdGeom.Xform) and re.match(r"^(joint|shoulder|elbow|wrist)", p.GetName(), re.I)]
 
     parsed: list[dict[str, Any]] = []
-    for i, jp in enumerate(joint_prims[:7]):
+    for i, jp in enumerate(j_prims[:7]):
         is_slide = jp.IsA(UsdPhysics.PrismaticJoint)
-        j_api = UsdPhysics.PrismaticJoint(jp) if is_slide else UsdPhysics.RevoluteJoint(jp)
+        j_api = (UsdPhysics.PrismaticJoint if is_slide else UsdPhysics.RevoluteJoint)(jp)
         default_ax = "0 0 1" if i == 0 else "0 1 0"
-        ax_attr = j_api.GetAxisAttr() if hasattr(j_api, "GetAxisAttr") else None
-        axis = _usd_axis_str(ax_attr.Get(), default_ax) if (ax_attr and ax_attr.HasAuthoredValue()) else default_ax
+        ax_a = j_api.GetAxisAttr() if hasattr(j_api, "GetAxisAttr") else None
+        axis = {"X": "1 0 0", "Y": "0 1 0", "Z": "0 0 1"}.get(str(ax_a.Get() or "").upper(), default_ax) if (ax_a and ax_a.HasAuthoredValue()) else default_ax
+        lo_v = j_api.GetLowerLimitAttr().Get() if hasattr(j_api, "GetLowerLimitAttr") else None
+        hi_v = j_api.GetUpperLimitAttr().Get() if hasattr(j_api, "GetUpperLimitAttr") else None
+        lo, hi = (-0.2, 0.2) if is_slide else (-2.8, 2.8)
+        if lo_v is not None and hi_v is not None and np.isfinite(lo_v) and np.isfinite(hi_v):
+            c_lo, c_hi = (float(np.deg2rad(lo_v)), float(np.deg2rad(hi_v))) if (not is_slide and (abs(hi_v) > 6.3 or abs(lo_v) > 6.3)) else (float(lo_v), float(hi_v))
+            if c_lo < c_hi:
+                lo, hi = c_lo, c_hi
 
-        lo_val = j_api.GetLowerLimitAttr().Get() if hasattr(j_api, "GetLowerLimitAttr") else None
-        hi_val = j_api.GetUpperLimitAttr().Get() if hasattr(j_api, "GetUpperLimitAttr") else None
-        if lo_val is not None and hi_val is not None and np.isfinite(lo_val) and np.isfinite(hi_val):
-            lo, hi = float(lo_val), float(hi_val)
-            if not is_slide and (abs(hi) > 6.3 or abs(lo) > 6.3):
-                lo, hi = float(np.deg2rad(lo)), float(np.deg2rad(hi))
-            if lo >= hi:
-                lo, hi = (-0.2, 0.2) if is_slide else (-2.8, 2.8)
-        else:
-            lo, hi = (-0.2, 0.2) if is_slide else (-2.8, 2.8)
+        lp = jp.GetParent()
+        if hasattr(j_api, "GetBody1Rel") and (tgts := j_api.GetBody1Rel().GetTargets()):
+            if (tp := stage.GetPrimAtPath(tgts[0])) and tp.IsValid():
+                lp = tp
+        if not lp or not lp.IsValid() or lp == stage.GetPseudoRoot():
+            lp = jp
 
-        link_prim = jp.GetParent()
-        if hasattr(j_api, "GetBody1Rel"):
-            targets = j_api.GetBody1Rel().GetTargets()
-            if targets:
-                t_prim = stage.GetPrimAtPath(targets[0])
-                if t_prim and t_prim.IsValid():
-                    link_prim = t_prim
-        if not link_prim or not link_prim.IsValid() or link_prim == stage.GetPseudoRoot():
-            link_prim = jp
+        xf = UsdGeom.Xformable(lp)
+        tr = xf.GetLocalTransformation().ExtractTranslation() if xf else (0.0, 0.0, 0.0)
+        mass = float(UsdPhysics.MassAPI(lp).GetMassAttr().Get()) if lp.HasAPI(UsdPhysics.MassAPI) else None
+        mass = mass if (mass is not None and np.isfinite(mass) and mass > 0.0) else None
+        parsed.append({"name": jp.GetName(), "jtype": "slide" if is_slide else "hinge", "axis": axis, "range": (lo, hi),
+                       "pos": [float(tr[0]), float(tr[1]), float(tr[2])], "mass": mass, "geoms": _usd_link_geoms(lp, mass, 0.14 if i > 0 else 0.08)})
 
-        xf = UsdGeom.Xformable(link_prim)
-        trans = xf.GetLocalTransformation().ExtractTranslation() if xf else (0.0, 0.0, 0.0)
-        pos = [float(trans[0]), float(trans[1]), float(trans[2])]
-        mass = float(UsdPhysics.MassAPI(link_prim).GetMassAttr().Get()) if link_prim.HasAPI(UsdPhysics.MassAPI) else None
-        if mass is not None and (not np.isfinite(mass) or mass <= 0.0):
-            mass = None
-
-        parsed.append({
-            "name": jp.GetName(),
-            "jtype": "slide" if is_slide else "hinge",
-            "axis": axis,
-            "range": (lo, hi),
-            "pos": pos,
-            "mass": mass,
-            "geoms": _usd_link_geoms(link_prim, mass, 0.14 if i > 0 else 0.08),
-        })
-
-    if not parsed:
-        for i, jn in enumerate(("j1", "j2", "j3", "j4", "j5")):
-            parsed.append({"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None})
-    return parsed
+    return parsed or [{"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None} for i, jn in enumerate(("j1", "j2", "j3", "j4", "j5"))]
 
 
 def _parse_usd_regex_fallback(usd_path: Path) -> list[dict[str, Any]]:
-    raw_bytes = usd_path.read_bytes()
-    if raw_bytes.startswith(b"PXR-USDC"):
+    raw = usd_path.read_bytes()
+    if raw.startswith(b"PXR-USDC"):
         raise ValueError("Binary .usdc OpenUSD requires `pip install usd-core`, or export as ASCII .usda.")
-    txt = raw_bytes.decode("utf-8", errors="ignore")
-    joints = re.findall(r'def\s+Physics(?:Revolute|Prismatic)?Joint\s+"([^"]+)"', txt)
-    if not joints:
-        joints = re.findall(r'def\s+Xform\s+"(joint[^"]+|shoulder[^"]+|elbow[^"]+|wrist[^"]+)"', txt)
-    names = joints or ["j1", "j2", "j3", "j4", "j5"]
-    return [
-        {"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None}
-        for i, jn in enumerate(names[:7])
-    ]
+    txt = raw.decode("utf-8", errors="ignore")
+    names = re.findall(r'def\s+Physics(?:Revolute|Prismatic)?Joint\s+"([^"]+)"', txt) or re.findall(r'def\s+Xform\s+"(joint[^"]+|shoulder[^"]+|elbow[^"]+|wrist[^"]+)"', txt) or ["j1", "j2", "j3", "j4", "j5"]
+    return [{"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None} for i, jn in enumerate(names[:7])]
 
 
 def _usda_to_mjcf(usd_path: Path) -> str:
@@ -931,6 +948,16 @@ class Harness:
     @classmethod
     def from_lerobot(cls, robot: Any) -> Harness:
         return cls(from_lerobot(robot), name="lerobot")
+
+    def close(self) -> None:
+        if isinstance(self.backend, dict):
+            env = self.backend.get("env")
+            if env is not None and hasattr(env, "close"):
+                env.close()
+        elif hasattr(self.backend, "close"):
+            self.backend.close()
+        elif hasattr(self.backend, "env") and hasattr(self.backend.env, "close"):
+            self.backend.env.close()
 
     def run(self, instruction: str = "pick_place", seed: int = 0) -> RunResult:
         if isinstance(self.backend, LIBEROAdapter):

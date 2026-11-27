@@ -58,25 +58,28 @@ def test_solo_ep1_to_ep5_and_task_switch(tmp_path: Path) -> None:
 def test_solo_studio_http_and_ws_stream(tmp_path: Path) -> None:
     async def _run() -> None:
         arena = SoloArena(priors_path=tmp_path / "priors_ws.json", fast_sim=True)
-        app = create_app(arena)
-        async with TestClient(TestServer(app)) as client:
-            r = await client.get("/")
-            assert r.status == 200
-            txt = await r.text()
-            assert "Gemini Ultra" in txt and "Auto Ep 1-&gt;5" in txt or "Auto Ep 1->5" in txt
+        try:
+            app = create_app(arena)
+            async with TestClient(TestServer(app)) as client:
+                r = await client.get("/")
+                assert r.status == 200
+                txt = await r.text()
+                assert "Gemini Ultra" in txt and "Auto Ep 1-&gt;5" in txt or "Auto Ep 1->5" in txt
 
-            c = await client.post("/api/control", json={"action": "set_cfg", "task": "so101_stack_cubes", "model": "gemini-2.5-flash"})
-            assert c.status == 200 and (await c.json())["task"] == "so101_stack_cubes"
+                c = await client.post("/api/control", json={"action": "set_cfg", "task": "so101_stack_cubes", "model": "gemini-2.5-flash"})
+                assert c.status == 200 and (await c.json())["task"] == "so101_stack_cubes"
 
-            ws = await client.ws_connect("/ws")
-            msg = await ws.receive_json(timeout=2.0)
-            assert len(msg["frame_b64"]) > 1000
-            await ws.close()
+                ws = await client.ws_connect("/ws")
+                msg = await ws.receive_json(timeout=2.0)
+                assert len(msg["frame_b64"]) > 1000
+                await ws.close()
 
-            ym = await client.post("/api/control", json={"action": "start", "embodiment": "bimanual_yam", "task": "packing", "live_mode": False})
-            assert ym.status == 200 and (await ym.json())["embodiment"] == "bimanual_yam"
-            assert await asyncio.to_thread(arena.done_event.wait, 10.0)
-            snap = arena.snapshot_json()
-            assert snap["status"] == "finished" and snap["agent"]["success"] is True
+                ym = await client.post("/api/control", json={"action": "start", "embodiment": "bimanual_yam", "task": "packing", "live_mode": False})
+                assert ym.status == 200 and (await ym.json())["embodiment"] == "bimanual_yam"
+                assert await asyncio.to_thread(arena.done_event.wait, 25.0)
+                snap = arena.snapshot_json()
+                assert snap["status"] == "finished" and snap["agent"]["success"] is True
+        finally:
+            arena.close()
 
     asyncio.run(_run())

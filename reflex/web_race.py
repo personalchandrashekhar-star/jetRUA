@@ -168,13 +168,15 @@ class SoloArena:
         self._sim_ready.wait(timeout=10.0)
 
     def _init_env(self) -> None:
-        self._env = SO101BenchEnv("so101_pick_place", width=640, height=480)
+        w, h = (320, 240) if self.fast_sim else (640, 480)
+        self._env = SO101BenchEnv("so101_pick_place", width=w, height=h)
         self._reset_world_locked()
 
     def _reset_world_locked(self) -> None:
         if self.embodiment == "bimanual_yam":
+            w, h = (320, 240) if self.fast_sim else (640, 480)
             if self._yam_env is None:
-                self._yam_env = BimanualYAMArena("packing" if "sort" not in self.task else "shape_sorting")
+                self._yam_env = BimanualYAMArena("packing" if "sort" not in self.task else "shape_sorting", width=w, height=h)
             self._yam_env.task = "shape_sorting" if "sort" in self.task else "packing"
             obs = self._yam_env.reset(seed=self.seed)
             self.wall_s = 0.0
@@ -243,17 +245,19 @@ class SoloArena:
                         self.cancel_event.set()
                         self.done_event.set()
                     self.tick_cv.notify_all()
-                elif self.status == "running" and not self.done_event.is_set() and self.embodiment == "bimanual_yam" and self.agent.pending_steps > 0:
+                elif self.status == "running" and not self.done_event.is_set() and self.embodiment == "bimanual_yam" and (self.agent.pending_steps > 0 or self.agent.obs_req):
                     assert self._yam_env is not None
-                    self._yam_env.step_ctrl(self.agent.latest_ctrl)
-                    self.wall_s += 0.2
-                    self.agent.pending_steps = max(0, self.agent.pending_steps - 1)
-                    self.agent.q_rad = self.agent.latest_ctrl.copy()
-                    self._frame_seq += 1
-                    if not self.fast_sim or self._frame_seq % 2 == 0:
+                    if self.agent.pending_steps > 0:
+                        self._yam_env.step_ctrl(self.agent.latest_ctrl)
+                        self.wall_s += 0.2
+                        self.agent.pending_steps = max(0, self.agent.pending_steps - 1)
+                        self.agent.q_rad = self.agent.latest_ctrl.copy()
+                        self._frame_seq += 1
+                    if self.agent.obs_req or (not self.fast_sim and self._frame_seq % 2 == 0):
                         obs = self._yam_env.observe()
                         self.agent.persp_rgb, self.agent.top_rgb, self.agent.som_rgb = obs["persp_cam"], obs["top_cam"], obs["top_cam"]
                         self.agent.wrist_rgb, self.agent.rwrist_rgb = obs["left_wrist_cam"], obs["right_wrist_cam"]
+                        self.agent.obs_req = False
                     self.tick_cv.notify_all()
             if self.fast_sim and self.status == "running":
                 time.sleep(0.0002)
@@ -275,46 +279,52 @@ class SoloArena:
                     raise EpisodeAborted()
                 self.tick_cv.wait(timeout=0.05)
 
-    def _worker_observe(self, run_id: int) -> dict[str, Any]:
+    def _worker_observe(self, run_id: int, force: bool = False) -> dict[str, Any]:
         with self.state_lock:
             if run_id != self.run_id or self.done_event.is_set() or self.cancel_event.is_set():
                 raise EpisodeAborted()
-            if self.fast_sim:
+            if self.fast_sim or force:
                 self.agent.obs_req = True
                 while self.agent.obs_req:
                     if run_id != self.run_id or self.done_event.is_set() or self.cancel_event.is_set():
                         raise EpisodeAborted()
                     self.tick_cv.wait(timeout=0.05)
-            return {"top_rgb": self.agent.top_rgb.copy(), "wrist_rgb": self.agent.wrist_rgb.copy(), "q_rad": self.agent.q_rad.copy()}
+            return {
+                "top_rgb": self.agent.top_rgb.copy(), "wrist_rgb": self.agent.wrist_rgb.copy(),
+                "left_wrist_rgb": self.agent.wrist_rgb.copy(),
+                "right_wrist_rgb": (self.agent.rwrist_rgb.copy() if self.agent.rwrist_rgb is not None else self.agent.wrist_rgb.copy()),
+                "cam_poses": (dict(self._yam_env.last_cam_poses) if self._yam_env is not None else {}),
+                "q_rad": self.agent.q_rad.copy(),
+            }
 
     def _run_yam_episode(self, run_id: int) -> None:
-        wps = (
-            ([-0.367, 1.671, 1.029, -0.929, 0.0, -0.367, 0.040], [0.367, 1.674, 1.024, -0.920, 0.0, 0.367, 0.040], "Hover & align grippers"),
-            ([-0.367, 1.671, 1.029, -0.929, 0.0, -0.367, 0.002], [0.367, 1.674, 1.024, -0.920, 0.0, 0.367, 0.002], "Dual high-friction pinch"),
-            ([-0.576, 2.011, 2.028, -1.571, 0.0, -0.576, 0.002], [0.576, 2.011, 2.028, -1.571, 0.0, 0.576, 0.002], "Lift & transfer cleanly"),
-            ([-0.576, 2.006, 1.641, -1.206, 0.0, -0.576, 0.040], [0.576, 2.006, 1.641, -1.206, 0.0, 0.576, 0.040], "Place inside pack_box"),
-        )
+        assert self._yam_env is not None
         with self.state_lock:
             self.agent.api_calls, self.agent.vlm_ms = 1, 14.0
             self.agent.dag_json = json.dumps({"robot": "bimanual_yam", "task": self.task, "arms": 2})
+
+        def _set_phase(lbl: str) -> None:
+            with self.state_lock:
+                self.agent.status_line = f"Bimanual YAM: {lbl}"
+
         try:
-            for l_tgt, r_tgt, lbl in wps:
-                with self.state_lock:
-                    c0 = self.agent.latest_ctrl[:14].copy()
-                    self.agent.status_line = f"Bimanual YAM: {lbl}"
-                c1 = np.array(l_tgt + r_tgt, dtype=np.float64)
-                for i in range(1, 21):
-                    s = 0.5 - 0.5 * np.cos(np.pi * i / 20)
-                    self._worker_step(run_id, (1 - s) * c0 + s * c1)
+            self._yam_env.run_closed_loop(
+                task=self.task, seed=self.seed, do_reset=False,
+                step_fn=lambda c: self._worker_step(run_id, c),
+                observe_fn=lambda: self._worker_observe(run_id, force=True),
+                phase_fn=_set_phase,
+            )
+            self._worker_observe(run_id, force=True)
         except EpisodeAborted:
             return
+        ok, _ = self._yam_env.check_success()
         with self.state_lock:
             if run_id != self.run_id or self.cancel_event.is_set():
                 return
-            self.agent.success, self.status = True, "finished"
-            self.agent.status_line = f"COMPLETED in {self.wall_s:.2f}s (1 VLM call)"
+            self.agent.success, self.status = ok, "finished"
+            self.agent.status_line = f"{'COMPLETED' if ok else 'FINISHED'} in {self.wall_s:.2f}s (1 VLM call)"
             self.ep_history.append({
-                "ep": self.episode_num, "task": self.task, "seed": self.seed, "ok": True, "wall_s": round(self.wall_s, 2),
+                "ep": self.episode_num, "task": self.task, "seed": self.seed, "ok": ok, "wall_s": round(self.wall_s, 2),
                 "fresh_tokens": 0, "speed": 0.145, "parallax_mode": "dual-arm",
             })
             self.ep_history = self.ep_history[-8:]
