@@ -27,7 +27,7 @@ def _build_html() -> str:
     t1 = _thumb_b64("docs/assets/hero_bimanual_yam.png", (0.02, 0.16, 0.49, 0.66))
     t2 = _thumb_b64("docs/assets/hero_bimanual_yam.png", (0.51, 0.16, 0.98, 0.66))
     t3 = _thumb_b64("docs/assets/shot_bimanual_yam.png", (0.79, 0.02, 0.99, 0.25))
-    t4 = _thumb_b64("docs/assets/shot_pick_place.png", (0.25, 0.05, 0.85, 0.85))
+    t4 = _thumb_b64("docs/assets/shot_rebot.png", (0.28, 0.08, 0.86, 0.88))
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -189,36 +189,35 @@ def _build_html() -> str:
           <img src="{t1}"><img src="{t2}">
           <img src="{t3}"><img src="{t4}">
         </div>
-        <div class="sub">SO-101 · YAM · LIBERO · OpenUSD</div>
+        <div class="sub">reBot · YAM · SO-101 · OpenUSD</div>
       </div>
       <div class="card task-box" id="in-task">
         <div class="h">Task Instruction</div>
-        <div class="sub" style="margin-top:3px">"Singulate, pick &amp; pack"</div>
+        <div class="sub" style="margin-top:3px">"Pick, place &amp; pack objects"</div>
       </div>
       <div class="card priors-box" id="in-priors">
         <div class="h">priors.json · Δxy</div>
         <div class="pill-row">
           <span class="pill chip-a">FK − OBB</span>
-          <span class="pill">Canary flyby</span>
+          <span class="pill">Canary speed-up</span>
         </div>
       </div>
     </div>
 
-    <!-- Col 2: Turn-0 VLM (Cloud or <8GB Local) -->
+    <!-- Col 2: Turn-0 LLM (Cloud or <8GB Local) -->
     <div class="col">
       <div class="vlm-box" id="vlm-box">
         <div class="vlm-top">
-          <div class="h" style="font-size:14.5px">Turn-0 VLM</div>
+          <div class="h" style="font-size:14.5px">Turn-0 LLM</div>
           <span class="badge-indigo">1 call/ep</span>
         </div>
         <div class="pill-row" style="flex-wrap:wrap;gap:4px">
-          <span class="pill" style="font-size:10.5px;padding:2px 6px">qwen2.5-vl:3b</span>
-          <span class="pill" style="font-size:10.5px;padding:2px 6px">Molmo</span>
-          <span class="pill" style="font-size:10.5px;padding:2px 6px">Moondream</span>
-          <span class="pill" style="font-size:10.5px;padding:2px 6px">Cloud (&lt;8GB local)</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">Gemini</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">Claude / GPT</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">qwen2.5:3b (&lt;8GB)</span>
         </div>
         <div class="dag-chip mono">{{"op":"pick","parallax":true}}</div>
-        <div class="sub" style="color:#4338CA">AxisGuide + Pointing · 0 mid-ep calls</div>
+        <div class="sub" style="color:#4338CA">JSON action plan · 0 mid-episode calls</div>
       </div>
     </div>
 
@@ -230,32 +229,32 @@ def _build_html() -> str:
       </div>
       <div class="stages">
         <div class="stage">
-          <span class="st-name">AxisGuide + Epipolar Pointing</span>
-          <span class="st-tag">2-view Δz &lt;2mm</span>
+          <span class="st-name">Object Boxes + 2-Stop Wrist Depth</span>
+          <span class="st-tag">RGB-only &lt;2 mm</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage">
-          <span class="st-name">d_sandbox · mj_step</span>
-          <span class="st-tag">12 ms collision twin</span>
+          <span class="st-name">Collision Dry-Run (d_sandbox)</span>
+          <span class="st-tag">12 ms mj_step check</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage">
-          <span class="st-name">mink / DLS IK</span>
-          <span class="st-tag">6-DoF QP solver</span>
+          <span class="st-name">5/6-Joint IK Solver</span>
+          <span class="st-tag">mink QP / DLS</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage spine">
-          <span class="st-name">50 Hz Spine + EventSync Verifier</span>
-          <span class="st-tag">1-shot CPU recover</span>
+          <span class="st-name">50 Hz Joint Control + Auto-Retry</span>
+          <span class="st-tag">local CPU verify</span>
         </div>
       </div>
       <div class="timeline">
-        <span class="tl-step" style="background:#EEF2FF;color:#312E81">t=0 VLM</span>
+        <span class="tl-step" style="background:#EEF2FF;color:#312E81">t=0 LLM</span>
         <span>→</span>
-        <span class="tl-step" style="background:#FFFFFF;border:1px solid #9CA3AF">mj_step twin</span>
+        <span class="tl-step" style="background:#FFFFFF;border:1px solid #9CA3AF">12 ms dry-run</span>
         <span>→</span>
-        <span class="tl-step" style="background:#D1FAE5;color:#065F46">50 Hz + EventSync</span>
-        <span style="color:#065F46">95.0% T0</span>
+        <span class="tl-step" style="background:#D1FAE5;color:#065F46">50 Hz joint loop</span>
+        <span style="color:#065F46">92.5% T0</span>
       </div>
     </div>
 
@@ -286,7 +285,7 @@ def _build_html() -> str:
   <div class="contrast">
     <div class="cbar repl">
       <div>
-        <div class="ttl">Multi-Turn REPL (Same VLM)</div>
+        <div class="ttl">Multi-Turn REPL (Same LLM)</div>
         <div class="sub">5.67 cloud calls/ep · 17,452 tok</div>
       </div>
       <div class="metrics">
@@ -296,12 +295,12 @@ def _build_html() -> str:
     </div>
     <div class="cbar jet">
       <div>
-        <div class="ttl">jetRUA (Turn-0 + EventSync + mink)</div>
-        <div class="sub">95.0% Tier-0 (76/80) · 14/16 Red-Team · 95% YAM · 96.7% LIBERO</div>
+        <div class="ttl">jetRUA (1 LLM Call + Local 50 Hz Loop)</div>
+        <div class="sub">88.3% across 60 live eps · 92.5% Tier-0 (74/80) · 87.5% Red-Team · 95.0% YAM</div>
       </div>
       <div class="metrics">
-        <span class="m-big">83.3%</span>
-        <span class="m-sub">/ 21.1 s</span>
+        <span class="m-big">100.0%</span>
+        <span class="m-sub">Ep 5 / 19.3 s</span>
       </div>
     </div>
   </div>

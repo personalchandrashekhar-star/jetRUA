@@ -275,11 +275,11 @@ class Spine:
         self.move_to_joints(np.deg2rad(HOME_DEG[: self.n_arm]), self.cfg.jaw_max, speed=0.45)
         obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"])
         for color, st, pheld in goals:
-            if (c := next((o for o in obbs if o["color"] == color and o["kind"] == "cube"), None)) is None: continue
+            if (c := max((o for o in obbs if o["color"] == color and o["kind"] == "cube"), key=lambda o: o["area"], default=None)) is None: continue
             c_xyz, stack, ptgt = np.array(c["xyz"], dtype=np.float64), bool(st.get("stack_align", False)), str(st.get("target") or "")
             g = (next((o for o in obbs if o["color"] == st.get("align_target", "blue") and o["kind"] == "cube"), None) if stack else
                  next((o for o in obbs if o["kind"] == "bin"), None) if ptgt == "bin" else
-                 next((o for o in obbs if o["color"] == ptgt.split("_", 1)[1] and o["kind"] == "zone"), None) if ptgt.startswith("zone_") else None)
+                 next((o for o in obbs if o["color"] == ptgt.removeprefix("zone_") and o["kind"] == "zone"), None) if ptgt else None)
             if stack and g is None: continue
             thresh = 0.032 if stack else (0.050 if g is not None else 0.055)
             est_xy = c_xyz[:2] if g is not None else (c_xyz[:2] + ep_cam_delta)
@@ -320,7 +320,7 @@ class Spine:
                 goal = np.asarray(st.get("goal_xyz", [0.24, 0.12, 0.018]), dtype=np.float64).copy(); goal[:2] += ep_cam_delta
                 self.sweep(xyz, goal, eyes=eyes, target_hint=tgt, shift_goal=bool(np.allclose(ep_cam_delta, 0.0))); sweeps.append(tgt or "yellow")
             elif op == "singulate":
-                self.singulate(xyz, np.asarray(st.get("dir_xy", [0.0, 1.0]), dtype=np.float64), eyes=eyes, target_hint=tgt)
+                self.singulate(xyz, np.asarray(st.get("dir_xy") or [0.0, 1.0], dtype=np.float64), eyes=eyes, target_hint=tgt)
                 if eyes is not None and st.get("refresh", True): eyes.refresh_step_targets(self, dag)
         if eyes is not None and (goals or sweeps): misses += self._verify_recover(goals, sweeps, eyes, ep_cam_delta, p_mode)
         return {"misses": misses, "grasp_history": list(self.grasp_history), "ep_cam_delta": ep_cam_delta.tolist()}

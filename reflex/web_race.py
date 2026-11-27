@@ -602,7 +602,7 @@ STUDIO_HTML = """<!doctype html>
 <body><div class="shell">
 <div class="top">
   <div><div class="title">jetRUA · 20× Faster LLM Robot Studio</div>
-  <div class="sub">1 Turn-0 call · 12 ms twin dry-run · 50 Hz servo · Bimanual YAM, SO-101, LIBERO &amp; OpenUSD</div></div>
+  <div class="sub">1 Turn-0 call · 12 ms twin dry-run · 50 Hz servo · reBot, Bimanual YAM, SO-101 &amp; OpenUSD</div></div>
   <div class="ctrls">
     <select id="emb"><option value="so101">SO-101 / reBot</option><option value="bimanual_yam">Bimanual YAM</option></select>
     <select id="task"><option value="so101_pick_place">so101_pick_place</option><option value="so101_stack_cubes">so101_stack_cubes</option><option value="so101_sort_two">so101_sort_two</option><option value="so101_push_sweep">so101_push_sweep</option><option value="packing">YAM: packing</option><option value="shape_sorting">YAM: shape_sorting</option></select>
@@ -637,7 +637,7 @@ STUDIO_HTML = """<!doctype html>
   </div>
   <div class="card">
     <div class="kpis">
-      <div class="kpi"><div class="k">Active LLM</div><div class="v" id="llmKpi">Gemini VLM</div></div>
+      <div class="kpi"><div class="k">Active LLM</div><div class="v" id="llmKpi">Gemini LLM</div></div>
       <div class="kpi"><div class="k">Turn-0 Latency</div><div class="v" id="vlmKpi">0 ms (0 call)</div></div>
       <div class="kpi"><div class="k">Tokens (Fresh/Cached)</div><div class="v" id="tokKpi">0 / 0</div></div>
       <div class="kpi"><div class="k">Memory (RAM/VRAM)</div><div class="v" id="memKpi">0 / 0 MB</div></div>

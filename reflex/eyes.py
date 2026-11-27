@@ -39,8 +39,9 @@ class Eyes:
         lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
         lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(lab[:, :, 0])
         hsv = cv2.cvtColor(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), cv2.COLOR_RGB2HSV)
-        r_m = cv2.inRange(hsv, (0, 80, 45), (12, 255, 255)) | cv2.inRange(hsv, (166, 80, 45), (180, 255, 255))
-        b_m, y_m, g_m = cv2.inRange(hsv, (96, 80, 45), (134, 255, 255)), cv2.inRange(hsv, (18, 95, 70), (38, 255, 255)), cv2.inRange(hsv, (42, 60, 40), (88, 255, 255))
+        r_m = cv2.inRange(hsv, (0, 55, 45), (12, 255, 255)) | cv2.inRange(hsv, (166, 55, 45), (180, 255, 255))
+        b_m = cv2.inRange(hsv, (96, 80, 45), (134, 255, 255)) | cv2.inRange(hsv, (85, 24, 190), (134, 90, 255))
+        y_m, g_m = cv2.inRange(hsv, (18, 95, 70), (38, 255, 255)), cv2.inRange(hsv, (42, 60, 40), (88, 255, 255))
         k = np.ones((3, 3), np.uint8)
         return {c: cv2.morphologyEx(m, cv2.MORPH_OPEN, k) for c, m in (("red", r_m), ("blue", b_m), ("yellow", y_m), ("green", g_m))}
 
@@ -209,10 +210,8 @@ class Eyes:
                     st["xyz"], st["yaw"] = match["xyz"], match["yaw"]
 
     def build_turn0_packet(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray, obbs: list[dict[str, Any]]) -> tuple[bytes, str]:
-        from jetrua.perception_v2 import draw_axis_guide
         t0 = time.perf_counter()
-        top_ann = draw_axis_guide(top_rgb, self.top_pos, self.top_rot, float(np.rad2deg(2.0 * np.arctan((self.h / 2.0) / self.top_fy))))
-        top_512 = cv2.resize(top_ann, (512, 512), interpolation=cv2.INTER_AREA)
+        top_512 = cv2.resize(top_rgb, (512, 512), interpolation=cv2.INTER_AREA)
         wrist_512 = cv2.resize(wrist_rgb, (512, 512), interpolation=cv2.INTER_AREA)
         sx, sy = 512.0 / self.w, 512.0 / self.h
         for o in obbs:

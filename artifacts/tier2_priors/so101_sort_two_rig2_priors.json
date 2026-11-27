@@ -2,71 +2,63 @@
   "version": 1,
   "active": {
     "cam_xy_residual_m": [
-      -0.0089,
-      0.0122
+      -0.0122,
+      0.0127
     ],
     "cruise_speed_mps": 0.155,
     "parallax_mode": "single_flyby",
-    "episodes_calibrated": 5,
-    "residual_std_m": 0.00474,
+    "episodes_calibrated": 2,
+    "residual_std_m": 0.00102,
     "residual_history": [
       [
-        -0.0124,
-        0.0116
-      ],
-      [
-        -0.0055,
-        0.0113
-      ],
-      [
-        -0.0094,
-        0.008
-      ],
-      [
-        -0.0099,
-        0.011
-      ],
-      [
-        -0.0099,
-        0.011
-      ],
-      [
         -0.0123,
-        0.0221
+        0.0131
       ],
       [
-        -0.0056,
-        0.0099
+        -0.0133,
+        0.0133
       ],
       [
-        -0.0064,
+        -0.0108,
+        0.0121
+      ],
+      [
+        -0.0124,
         0.0125
       ]
     ]
   },
   "last_good_snapshot": {
     "cam_xy_residual_m": [
-      -0.0124,
-      0.0123
+      -0.0122,
+      0.0127
     ],
     "cruise_speed_mps": 0.082,
     "parallax_mode": "two_stop",
-    "episodes_calibrated": 1,
-    "residual_std_m": 0.0007,
+    "episodes_calibrated": 2,
+    "residual_std_m": 0.00102,
     "residual_history": [
       [
-        -0.0124,
-        0.013
+        -0.0123,
+        0.0131
+      ],
+      [
+        -0.0133,
+        0.0133
+      ],
+      [
+        -0.0108,
+        0.0121
       ],
       [
         -0.0124,
-        0.0116
+        0.0125
       ]
     ]
   },
   "canary": {
     "promoted": true,
-    "rollback_count": 0,
+    "rollback_count": 1,
     "last_event": "promoted"
   }
 }

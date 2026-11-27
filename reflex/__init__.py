@@ -16,7 +16,7 @@ __all__ = ["Brain", "EpisodeMetrics", "Eyes", "SO101BenchEnv", "SO101_CFG", "Spi
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="jetrua", description="jetRUA: 1-Call Turn-0 Robot Harness for Any LLM")
     sub = ap.add_subparsers(dest="cmd")
-    sub.add_parser("info", help="Print installed embodiments, LIBERO/USD & active 1-paste LLM")
+    sub.add_parser("info", help="Print installed embodiments, reBot/USD & active 1-paste LLM")
     a_cmd = sub.add_parser("auth", help="Configure any LLM from 1 pasted API key or URL")
     a_cmd.add_argument("paste"); a_cmd.add_argument("--model", default=None)
     sub.add_parser("mcp", help="Run stdio MCP server for Claude Code, Codex & Cursor")
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
         from jetrua.llm import active_config
         from reflex.sim_bench import query_memory_mb
         ram, vram = query_memory_mb()
-        print(json.dumps({"jetrua": "0.1.0", "llm": active_config(), "ram_mb": ram, "vram_mb": vram, "robots": ["bimanual_yam", "so101", "libero_10..90", "*.usd/*.urdf/*.xml"]}, indent=2))
+        print(json.dumps({"jetrua": "0.1.0", "llm": active_config(), "ram_mb": ram, "vram_mb": vram, "robots": ["rebot", "bimanual_yam", "so101", "*.usd/*.urdf/*.xml"]}, indent=2))
     elif args.cmd == "auth":
         from jetrua.llm import connect
         print(json.dumps(connect(args.paste, model=args.model), indent=2))

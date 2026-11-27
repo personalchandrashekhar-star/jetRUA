@@ -53,8 +53,9 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
     elif method == "tools/call":
         name, args = params.get("name"), params.get("arguments") or {}
         if name == "jetrua_info":
+            gc.collect()
             ram, vram = query_memory_mb()
-            payload: Any = {"llm": active_config(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "libero_10..90", "*.usd/*.urdf/*.xml"]}
+            payload: Any = {"llm": active_config(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "rebot", "*.usd/*.urdf/*.xml"]}
         elif name == "jetrua_connect_llm":
             payload = connect(args["key_or_url"], model=args.get("model"))
         elif name == "jetrua_load_robot":

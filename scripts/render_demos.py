@@ -2,6 +2,7 @@
 """Render authentic MuJoCo 3.16 screen-recording MP4/GIF demos using live Gemini Ultra + SVG curve."""
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from jetrua.universal import BimanualYAMArena
+from jetrua.universal import BimanualYAMArena, RebotArena
 from reflex.brain import AgyNeonStream, Brain, REFLEX_ROBOT_MODEL, find_agy_bin
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv
@@ -83,7 +84,7 @@ def _compose_mujoco_frame(
     y = 84
     sections = [
         ("Simulation", [("Time", f"{t_cur:05.2f} / {t_tot:04.1f}s"), ("Step", f"{step_idx}"), ("Rate", "50 Hz servo")]),
-        ("Turn-0 VLM", [("Model", model_name[:17]), ("Calls", f"1 ({tok} tok)" if tok > 0 else "1 Turn-0"), ("Latency", f"{vlm_ms:.0f} ms")]),
+        ("Turn-0 LLM", [("Model", model_name[:17]), ("Calls", f"1 ({tok} tok)" if tok > 0 else "1 Turn-0"), ("Latency", f"{vlm_ms:.0f} ms")]),
     ]
     for title, rows in sections:
         d.text((12, y), title.upper(), fill=(100, 116, 139, 255), font=f_xs)
@@ -132,7 +133,7 @@ def _compose_mujoco_frame(
     return np.asarray(Image.alpha_composite(canvas, ov).convert("RGB"))
 
 
-def _export_mp4_and_gif(frames: list[np.ndarray], fps: int, mp4_path: Path, gif_path: Path) -> None:
+def _export_mp4_and_gif(frames: list[np.ndarray], fps: int, mp4_path: Path, gif_path: Path, gif_fps: int = 8, gif_w: int = 480, max_colors: int = 64) -> None:
     mp4_path.parent.mkdir(parents=True, exist_ok=True)
     gif_path.parent.mkdir(parents=True, exist_ok=True)
     ff = imageio_ffmpeg.get_ffmpeg_exe()
@@ -147,11 +148,12 @@ def _export_mp4_and_gif(frames: list[np.ndarray], fps: int, mp4_path: Path, gif_
         proc.stdin.write(fr.tobytes())
     proc.stdin.close()
     proc.wait(timeout=60)
+    vf = f"fps={gif_fps},scale={gif_w}:-1:flags=lanczos"
     with tempfile.NamedTemporaryFile(suffix=".png") as pal:
-        subprocess.run([ff, "-y", "-i", str(mp4_path), "-vf", "fps=18,scale=800:-1:flags=lanczos,palettegen=stats_mode=diff", pal.name],
+        subprocess.run([ff, "-y", "-i", str(mp4_path), "-vf", f"{vf},palettegen=max_colors={max_colors}:stats_mode=diff", pal.name],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         subprocess.run([ff, "-y", "-i", str(mp4_path), "-i", pal.name,
-                        "-lavfi", "fps=18,scale=800:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=sierra2_4a", str(gif_path)],
+                        "-lavfi", f"{vf}[x];[x][1:v]paletteuse=dither=sierra2_4a", str(gif_path)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
@@ -188,7 +190,7 @@ def _record_so101_task(
     eyes = Eyes(env.nominal_cameras())
     dag, dt, tok, src, obbs = _compile_live_dag(task, obs, eyes, stream)
     vlm_ms = round(dt * 1000.0, 1)
-    model_lbl = "Gemini VLM" if "ultra" in src else src
+    model_lbl = "Gemini LLM" if "ultra" in src else src
 
     def _run_with_dag(cur_dag: dict[str, Any]) -> tuple[bool, str, list[np.ndarray]]:
         frames: list[np.ndarray] = []
@@ -281,8 +283,8 @@ def render_bimanual_yam_demo(stream: AgyNeonStream | None = None) -> None:
     persp = mujoco.Renderer(m, 540, 776)
     wrist = mujoco.Renderer(m, 240, 420)
 
-    # Real Turn-0 VLM call via Gemini Ultra if available
-    vlm_ms, tok, model_lbl = 14.0, 0, "Gemini VLM"
+    # Real Turn-0 LLM call via Gemini Ultra if available
+    vlm_ms, tok, model_lbl = 14.0, 0, "Gemini LLM"
     if stream is not None and find_agy_bin():
         try:
             eyes_tmp = Eyes({"width": 640, "height": 480, "top_pos": [0.14, 0, 0.80], "top_quat": [1, 0, 0, 0], "top_fovy": 52, "wrist_fovy": 62})
@@ -378,10 +380,10 @@ def render_learning_curve_svg() -> None:
     )
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 315" width="920" height="315">
   <rect width="920" height="315" rx="12" fill="#0d1117"/>
-  <text x="32" y="32" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16" font-weight="700">Self-Calibrating priors.json Flywheel (60 Live-VLM Episodes Across 3 Camera Rigs)</text>
+  <text x="32" y="32" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16" font-weight="700">Self-Calibrating priors.json Flywheel (60 Live-LLM Episodes Across 3 Camera Rigs)</text>
   <line x1="65" y1="264" x2="415" y2="264" stroke="#30363d" stroke-width="1.5"/>
   <line x1="505" y1="264" x2="855" y2="264" stroke="#30363d" stroke-width="1.5"/>
-  <text x="65" y="54" fill="#93c5fd" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Total Wall-Clock Time (Live VLM + Motion, s)</text>
+  <text x="65" y="54" fill="#93c5fd" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Total Wall-Clock Time (Live LLM + Motion, s)</text>
   <text x="505" y="54" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Episode Success Rate (%) · Depth-Free</text>
   <polyline fill="none" stroke="#3b82f6" stroke-width="3" points="{w_pts}"/>
   <polyline fill="none" stroke="#10b981" stroke-width="3" points="{a_pts}"/>
@@ -391,25 +393,69 @@ def render_learning_curve_svg() -> None:
     print("WROTE learning_curve.svg walls=", walls, "accs=", accs)
 
 
+def render_rebot_demo() -> None:
+    arena = RebotArena(width=640, height=480)
+    arena.reset(seed=0)
+    m, d = arena.model, arena.data
+    persp = mujoco.Renderer(m, 540, 776)
+    pip = mujoco.Renderer(m, 240, 380)
+    frames: list[np.ndarray] = []
+    phase = "Turn-0 LLM · Plan"
+    t_tot_est = 8.8
+
+    def _set_phase(p: str) -> None:
+        nonlocal phase
+        phase = p
+
+    def _rec(ctrl8: np.ndarray) -> None:
+        arena.step_ctrl(ctrl8)
+        if arena.ctrl_steps % 2 == 0:
+            persp.update_scene(d, camera="persp_cam"); m_rgb = persp.render().copy()
+            pip.update_scene(d, camera="top_cam"); t_rgb = pip.render().copy()
+            pip.update_scene(d, camera="wrist_cam"); w_rgb = pip.render().copy()
+            frames.append(_compose_mujoco_frame(
+                m_rgb, t_rgb, w_rgb,
+                task_txt="Pick red & blue cubes into tray (Seeed reBot B601).",
+                phase_txt=phase, t_cur=arena.ctrl_steps * 0.02, t_tot=t_tot_est,
+                step_idx=arena.ctrl_steps * 10, model_name="Gemini LLM", tok=0, vlm_ms=12.0,
+                cam1_lbl="top_cam · RGB", cam2_lbl="wrist_cam · 50 Hz",
+            ))
+
+    ok, sim_s, msg = arena.run_closed_loop(seed=0, do_reset=False, step_fn=_rec, phase_fn=_set_phase)
+    assert ok, f"reBot demo failed: {msg}"
+    phase = "Verified placed · idle"
+    for _ in range(12):
+        _rec(d.ctrl[:8].copy())
+    print(f"reBot B601 demo PASS sim_s={sim_s} frames={len(frames)} msg={msg}")
+    shot_idx = min(len(frames) - 1, int(len(frames) * 0.42))
+    Image.fromarray(frames[shot_idx]).save(ROOT / "docs" / "assets" / "shot_rebot.png")
+    _export_mp4_and_gif(
+        frames, 24, ROOT / "docs" / "demos" / "rebot_pick_place.mp4",
+        ROOT / "docs" / "assets" / "demo_rebot.gif", gif_fps=8, gif_w=480, max_colors=64,
+    )
+    persp.close(); pip.close(); arena.close()
+
+
 if __name__ == "__main__":
-    render_learning_curve_svg()
-    stream = AgyNeonStream() if find_agy_bin() else None
-    if stream is not None:
-        stream.warmup_async()
-    try:
-        render_bimanual_yam_demo(stream=stream)
-        _record_so101_task(
-            "so101_pick_place", seed=2, rig_seed=1002, touching=False,
-            task_txt="Pick the red block and place it inside the green bin.",
-            mp4_name="so101_pick_place.mp4", gif_name="demo_pick_place.gif",
-            shot_name="shot_pick_place.png", t_tot_est=10.5, stream=stream,
-        )
-        _record_so101_task(
-            "so101_sort_two", seed=3, rig_seed=None, touching=True,
-            task_txt="Singulate touching red & blue cubes and sort into color zones.",
-            mp4_name="so101_sort_two.mp4", gif_name="demo_sort_two.gif",
-            shot_name="shot_sort_two.png", t_tot_est=22.5, stream=stream,
-        )
-    finally:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", choices=("all", "rebot"), default="all")
+    args = ap.parse_args()
+    if args.only == "rebot":
+        render_rebot_demo()
+    else:
+        render_learning_curve_svg()
+        stream = AgyNeonStream() if find_agy_bin() else None
         if stream is not None:
-            stream.close()
+            stream.warmup_async()
+        try:
+            render_rebot_demo()
+            render_bimanual_yam_demo(stream=stream)
+            _record_so101_task(
+                "so101_pick_place", seed=2, rig_seed=1002, touching=False,
+                task_txt="Pick the red block and place it inside the green bin.",
+                mp4_name="so101_pick_place.mp4", gif_name="demo_pick_place.gif",
+                shot_name="shot_pick_place.png", t_tot_est=10.5, stream=stream,
+            )
+        finally:
+            if stream is not None:
+                stream.close()

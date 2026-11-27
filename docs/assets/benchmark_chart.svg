@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430">
   <rect width="920" height="430" rx="12" fill="#0d1117"/>
-  <text x="32" y="42" fill="#9ca3af" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="15">Matched live Gemini VLM across 4 DR tabletop tasks (0 depth sensors)</text>
+  <text x="32" y="42" fill="#9ca3af" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="15">Matched live Gemini LLM across 4 DR tabletop tasks (0 depth sensors)</text>
   <rect x="575" y="29" width="12" height="12" rx="2" fill="#6e7681"/>
   <text x="594" y="40" fill="#9ca3af" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="14">Multi-Turn REPL (6t)</text>
   <rect x="755" y="29" width="12" height="12" rx="2" fill="#3b82f6"/>
@@ -8,23 +8,23 @@
 
   <!-- Row 1: Solve rate -->
   <text x="32" y="92" fill="#d1d5db" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16">Episodes solved</text>
-  <text x="32" y="132" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="36" font-weight="700">10.0×</text>
+  <text x="32" y="132" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="36" font-weight="700">12.0×</text>
   <rect x="235" y="74" width="460" height="32" rx="4" fill="#21262d"/>
   <rect x="235" y="74" width="38" height="32" rx="4" fill="#6e7681"/>
   <text x="285" y="96" fill="#d1d5db" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="600">8.3% (1/12 REPL baseline)</text>
   <rect x="235" y="114" width="460" height="32" rx="4" fill="#161b22"/>
-  <rect x="235" y="114" width="383" height="32" rx="4" fill="#3b82f6"/>
-  <text x="248" y="136" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="700">83.3% (Ep 5 calibrated · 60 live eps)</text>
+  <rect x="235" y="114" width="460" height="32" rx="4" fill="#3b82f6"/>
+  <text x="248" y="136" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="700">100.0% Ep 5 calibrated (88.3% / 60 live eps)</text>
 
   <!-- Row 2: Total wall-clock time -->
   <text x="32" y="188" fill="#d1d5db" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16">Wall-clock time</text>
-  <text x="32" y="228" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="36" font-weight="700">2.0×</text>
+  <text x="32" y="228" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="36" font-weight="700">2.2×</text>
   <rect x="235" y="170" width="460" height="32" rx="4" fill="#21262d"/>
   <rect x="235" y="170" width="460" height="32" rx="4" fill="#6e7681"/>
   <text x="708" y="192" fill="#9ca3af" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="600">42.95 s (REPL)</text>
   <rect x="235" y="210" width="460" height="32" rx="4" fill="#161b22"/>
-  <rect x="235" y="210" width="226" height="32" rx="4" fill="#3b82f6"/>
-  <text x="472" y="232" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="17" font-weight="700">21.10 s (13.5 s motion)</text>
+  <rect x="235" y="210" width="206" height="32" rx="4" fill="#3b82f6"/>
+  <text x="452" y="232" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="17" font-weight="700">19.25 s (15.4 s motion)</text>
 
   <!-- Row 3: Model calls -->
   <text x="32" y="284" fill="#d1d5db" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16">Model calls / ep</text>
@@ -37,12 +37,12 @@
   <text x="328" y="328" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="700">1 Turn-0 call / ep</text>
 
   <!-- Row 4: Tokens / ep -->
-  <text x="32" y="380" fill="#d1d5db" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16">VLM tokens / ep</text>
-  <text x="32" y="416" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="36" font-weight="700">−82%</text>
+  <text x="32" y="380" fill="#d1d5db" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16">LLM tokens / ep</text>
+  <text x="32" y="416" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="36" font-weight="700">−84%</text>
   <rect x="235" y="362" width="460" height="30" rx="4" fill="#21262d"/>
   <rect x="235" y="362" width="460" height="30" rx="4" fill="#6e7681"/>
   <text x="708" y="383" fill="#9ca3af" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="600">17,452 tok / ep</text>
   <rect x="235" y="396" width="460" height="28" rx="4" fill="#161b22"/>
-  <rect x="235" y="396" width="81" height="28" rx="4" fill="#3b82f6"/>
-  <text x="328" y="416" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="700">3,074 tok / ep (657 MB RAM)</text>
+  <rect x="235" y="396" width="72" height="28" rx="4" fill="#3b82f6"/>
+  <text x="319" y="416" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="18" font-weight="700">2,720 tok / ep (868 MB RAM)</text>
 </svg>

@@ -149,7 +149,8 @@ def parse_and_clamp_dag(
     for st in raw_steps if isinstance(raw_steps, list) else []:
         if not isinstance(st, dict) or (op := (st.get("op") or st.get("primitive"))) not in VALID_OPS:
             continue
-        xyz = np.asarray(st.get("xyz", st.get("target_xyz", [0.22, 0.0, 0.018])), dtype=np.float64)
+        raw_xyz = (st.get("goal_xyz") if op == "place" and st.get("goal_xyz") else None) or st.get("xyz") or st.get("target_xyz") or [0.22, 0.0, 0.018]
+        xyz = np.asarray(raw_xyz, dtype=np.float64)
         xyz = np.array([0.22, 0.0, 0.018]) if xyz.shape != (3,) else np.clip(xyz, [0.14, -0.20, 0.008], [0.34, 0.20, 0.22])
         clean = {**st, "op": op, "xyz": [round(float(v), 4) for v in xyz]}
         if str(clean.get("target")) in id_map:
@@ -169,7 +170,7 @@ def parse_and_clamp_dag(
                 clean["xyz"], clean["target"] = yg["xyz"], "yellow"
             if gg:
                 clean["goal_xyz"] = gg["xyz"]
-        if "goal_xyz" in clean:
+        if clean.get("goal_xyz"):
             g = np.clip(np.asarray(clean["goal_xyz"], dtype=np.float64), [0.14, -0.20, 0.008], [0.34, 0.20, 0.22])
             clean["goal_xyz"] = [round(float(v), 4) for v in g]
         steps_out.append(clean)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import gc
 import json
 import os
 import sys
@@ -276,6 +277,7 @@ def run_tier2(use_bridge: bool = False, n_rigs: int = 3, live_vlm: bool = True) 
                     })
             finally:
                 env.close()
+                gc.collect()
         return rig_episodes
 
     episodes: list[dict[str, Any]] = []
