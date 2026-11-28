@@ -15,5 +15,10 @@ CONTEXT.md
 STATE.json
 artifacts/status.log
 artifacts/solo_priors.json
+artifacts/hw_failures/
+artifacts/so101_hw_priors.json
+artifacts/so101_cam_calib.json
+artifacts/viewer_sim_priors.json
+artifacts/trajectories/
 .libero-venv
 .libero-venv/
