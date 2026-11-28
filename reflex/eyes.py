@@ -51,16 +51,48 @@ class Eyes:
         k = np.ones((3, 3), np.uint8)
         return {c: cv2.morphologyEx(m, cv2.MORPH_OPEN, k) for c, m in (("red", r_m), ("blue", b_m), ("yellow", y_m), ("green", g_m))}
 
-    def _mk_obb(self, oid: str, col: str, knd: str, rect: Any, area: float, xy: np.ndarray) -> dict[str, Any]:
-        box = cv2.boxPoints(rect); p0, p1 = self.top_pixel_to_xy(box[0][0], box[0][1]), self.top_pixel_to_xy(box[1][0], box[1][1])
-        return {"id": oid, "color": col, "kind": knd, "uv": [round(float(rect[0][0]), 1), round(float(rect[0][1]), 1)], "area": int(area),
-                "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175], "yaw": round(float(np.arctan2(p1[1] - p0[1], p1[0] - p0[0])), 3)}
+    def _mk_obb(self, oid: str, col: str, knd: str, rect: Any, area: float, xy: np.ndarray, c_mask: np.ndarray | None = None) -> dict[str, Any]:
+        box = cv2.boxPoints(rect)
+        p0, p1, p2 = self.top_pixel_to_xy(box[0][0], box[0][1]), self.top_pixel_to_xy(box[1][0], box[1][1]), self.top_pixel_to_xy(box[2][0], box[2][1])
+        e0, e1 = p1 - p0, p2 - p1
+        l0, l1 = float(np.linalg.norm(e0)), float(np.linalg.norm(e1))
+        short_v = e0 if l0 <= l1 else e1
+        aspect = max(l0, l1) / max(min(l0, l1), 1e-4)
+        u_g, v_g = float(rect[0][0]), float(rect[0][1])
+        # Medial-axis grasp point for concave shapes (L-blocks, handles, rings) whose bbox center lies in empty air
+        if c_mask is not None and knd == "object":
+            dist = cv2.distanceTransform(c_mask, cv2.DIST_L2, 5)
+            rmax = float(dist.max())
+            ci_y, ci_x = int(np.clip(round(v_g), 0, c_mask.shape[0] - 1)), int(np.clip(round(u_g), 0, c_mask.shape[1] - 1))
+            if rmax > 2.0 and float(dist[ci_y, ci_x]) < 0.55 * rmax:
+                vy, ux = np.unravel_index(int(np.argmax(dist)), dist.shape)
+                u_g, v_g = float(ux), float(vy)
+                xy = self.top_pixel_to_xy(u_g, v_g, z_plane=0.0175)
+                rad = int(max(6, round(2.2 * rmax)))
+                y0, y1 = max(0, int(vy) - rad), min(c_mask.shape[0], int(vy) + rad + 1)
+                x0, x1 = max(0, int(ux) - rad), min(c_mask.shape[1], int(ux) + rad + 1)
+                ys, xs = np.where(c_mask[y0:y1, x0:x1] > 0)
+                if len(xs) >= 12:
+                    pts_w = np.array([self.top_pixel_to_xy(float(x0 + x), float(y0 + y)) for x, y in zip(xs[::2], ys[::2])])
+                    if len(pts_w) >= 6:
+                        cov = np.cov(pts_w.T)
+                        eigvals, eigvecs = np.linalg.eigh(cov)
+                        short_v = eigvecs[:, 0]  # minor eigenvector = narrowest local pinch axis
+                        aspect = max(aspect, float(np.sqrt(max(eigvals[1], 1e-9) / max(eigvals[0], 1e-9))))
+        yaw = float(np.arctan2(short_v[1], short_v[0]))
+        return {
+            "id": oid, "color": col, "kind": knd, "uv": [round(u_g, 1), round(v_g, 1)], "area": int(area),
+            "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175],
+            "yaw": round(yaw, 3), "dims_m": [round(max(l0, l1), 4), round(min(l0, l1), 4)],
+            "wrap_mod90": bool(aspect <= 1.32 and knd == "cube"),
+        }
 
     def extract_top_obbs(self, top_rgb: np.ndarray) -> list[dict[str, Any]]:
         t0 = time.perf_counter()
         s_area = max(0.5, (top_rgb.shape[0] * top_rgb.shape[1]) / (240.0 * 320.0))
         a_min, a_cube = 180.0 * s_area, 1850.0 * s_area
         masks, hsv_raw = self._color_masks(top_rgb), cv2.cvtColor(top_rgb, cv2.COLOR_RGB2HSV)
+        accepted_mask = np.zeros(top_rgb.shape[:2], dtype=np.uint8)
         obbs, idx = [], 1
         for color, mask in masks.items():
             for cnt in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
@@ -71,6 +103,7 @@ class Eyes:
                 if not (0.08 <= xy[0] <= 0.36 and -0.22 <= xy[1] <= 0.22):
                     continue
                 c_mask = np.zeros(mask.shape, dtype=np.uint8); cv2.drawContours(c_mask, [cnt], -1, 255, -1)
+                cv2.drawContours(accepted_mask, [cnt], -1, 255, -1)
                 p80_sat = float(np.percentile(hsv_raw[:, :, 1][c_mask > 0], 80))
                 if color in ("red", "blue") and area >= a_cube:
                     hi_sub = cv2.morphologyEx(c_mask & (hsv_raw[:, :, 1] >= 180).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
@@ -78,9 +111,9 @@ class Eyes:
                         sa = float(cv2.contourArea(sc))
                         if a_min <= sa < a_cube:
                             srect = cv2.minAreaRect(sc); obbs.append(self._mk_obb(str(idx), color, "cube", srect, sa, self.top_pixel_to_xy(*srect[0], z_plane=0.0175))); idx += 1
-                kind = "cube" if (area < a_cube and p80_sat > 85.0) else ("bin" if color == "green" else "zone")
-                obbs.append(self._mk_obb(str(idx), color, kind, rect, area, xy)); idx += 1
-        obbs.extend(self._foreground_obbs(top_rgb, masks, start_id=idx))
+                kind = "cube" if (area < a_cube and p80_sat > 85.0) else ("bin" if color == "green" else ("zone" if area >= a_cube else "object"))
+                obbs.append(self._mk_obb(str(idx), "object" if kind == "object" else color, kind, rect, area, xy, c_mask=c_mask)); idx += 1
+        obbs.extend(self._foreground_obbs(top_rgb, accepted_mask, start_id=idx))
         cubes = [o for o in obbs if o["kind"] == "cube"]
         for i, a in enumerate(cubes):
             for b in cubes[i + 1 :]:
@@ -97,14 +130,20 @@ class Eyes:
         covered = (np.bitwise_or.reduce(list(seen_masks.values())) if seen_masks else np.zeros(lab.shape[:2], np.uint8)) if isinstance(seen_masks, dict) else (np.zeros(lab.shape[:2], np.uint8) if seen_masks is None else np.asarray(seen_masks, np.uint8))
         cov_dil = cv2.dilate(covered, np.ones((5, 5), np.uint8))
         fg = cv2.morphologyEx(((np.sum((lab - bg) ** 2, axis=2) > 576.0) & (covered == 0)).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        out, idx = [], start_id
+        s_area = max(0.5, (top_rgb.shape[0] * top_rgb.shape[1]) / (240.0 * 320.0))
+        out = []
         for cnt in cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             area = float(cv2.contourArea(cnt)); rect = cv2.minAreaRect(cnt); xy = self.top_pixel_to_xy(*rect[0], z_plane=0.0175)
-            if not (180.0 <= area <= 6000.0 and 0.09 <= xy[0] <= 0.36 and -0.22 <= xy[1] <= 0.22):
+            if not (110.0 * s_area <= area <= 6000.0 * s_area and 0.12 <= xy[0] <= 0.36 and -0.22 <= xy[1] <= 0.22):
                 continue
+            if xy[0] < 0.135 and abs(xy[1]) < 0.09:
+                continue  # Exclude arm mount / home wrist shadow footprint
             cm = np.zeros(fg.shape, np.uint8); cv2.drawContours(cm, [cnt], -1, 255, -1)
             if np.count_nonzero(cm & cov_dil) <= 0.02 * max(np.count_nonzero(cm), 1):
-                out.append(self._mk_obb(str(idx), "object", "object", rect, area, xy)); idx += 1
+                out.append(self._mk_obb("0", "object", "object", rect, area, xy, c_mask=cm))
+        out.sort(key=lambda o: o["area"], reverse=True)
+        for offset, o in enumerate(out):
+            o["id"] = str(start_id + offset)
         return out
 
     def project_boxes_2d(self, boxes_2d: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -141,13 +180,21 @@ class Eyes:
         bg = np.median(np.concatenate([lab[:16:2, ::4].reshape(-1, 3), lab[-16::2, ::4].reshape(-1, 3),
                                        lab[::4, :16:2].reshape(-1, 3), lab[::4, -16::2].reshape(-1, 3)]), axis=0)
         fg = cv2.morphologyEx((np.sum((lab - bg) ** 2, axis=2) > 484.0).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        s_area = max(0.5, (wrist_rgb.shape[0] * wrist_rgb.shape[1]) / (240.0 * 320.0))
         best = None
         for c in cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             area = float(cv2.contourArea(c))
             bx, by, bw, bh = cv2.boundingRect(c)
-            if area < 220 or area > 42000 or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
+            if area < 120 * s_area or area > 42000 * s_area or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
                 continue
             (u, v), _, _ = cv2.minAreaRect(c)
+            cm = np.zeros(fg.shape, np.uint8); cv2.drawContours(cm, [c], -1, 255, -1)
+            dist = cv2.distanceTransform(cm, cv2.DIST_L2, 5)
+            rmax = float(dist.max())
+            ci_y, ci_x = int(np.clip(round(v), 0, fg.shape[0] - 1)), int(np.clip(round(u), 0, fg.shape[1] - 1))
+            if rmax > 2.0 and float(dist[ci_y, ci_x]) < 0.55 * rmax:
+                vy, ux = np.unravel_index(int(np.argmax(dist)), dist.shape)
+                u, v = float(ux), float(vy)
             score = area - 2.5 * np.hypot(u - self.w * 0.5, v - self.h * 0.52)
             if best is None or score > best[0]:
                 best = (score, float(u), float(v), area)
@@ -211,7 +258,8 @@ class Eyes:
         """2-height wrist-cam bounded-Z parallax solving (X,Y,Z) despite top_cam bump."""
         nx, ny, nz = float(nominal_xyz[0]), float(nominal_xyz[1]), float(nominal_xyz[2])
         if mode == "single_flyby":
-            p = self.locate_in_wrist(spine, color, approx_z=0.024)
+            # Intersect wrist ray at the object's visible top surface (center z + half-height ~0.017m) to avoid parallax bias
+            p = self.locate_in_wrist(spine, color, approx_z=max(0.034, nz + 0.017))
             return nominal_xyz if p is None else np.array([p[0], p[1], nz])
 
         spine.move_tcp(np.array([nx, float(np.clip(ny + 0.050, -0.14, 0.14)), 0.145]), 0.0, jaw_val=spine.cfg.jaw_max)
@@ -239,33 +287,35 @@ class Eyes:
             p = orig + ((nz + 0.007 - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d
             return np.array([float(np.clip(p[0], 0.115, 0.33)), float(np.clip(p[1], -0.18, 0.18)), nz])
         o1, d1 = ray1; o2, d2 = ray2
-        z_lo, z_hi = (0.018, 0.036) if nz <= 0.025 else (max(0.015, nz - 0.020), min(0.140, nz + 0.040))
+        is_std_cube = bool(color in ("red", "blue", "yellow") and nz <= 0.025)
+        z_lo, z_hi = (0.018, 0.036) if is_std_cube else ((0.016, 0.105) if nz <= 0.025 else (max(0.015, nz - 0.020), min(0.140, nz + 0.040)))
+        n_grid = 10 if is_std_cube else 18
         best_z, best_gap = nz + 0.007, 1e9
-        for z_cand in np.linspace(z_lo, z_hi, 10):
+        for z_cand in np.linspace(z_lo, z_hi, n_grid):
             p1 = o1 + ((z_cand - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
             p2 = o2 + ((z_cand - o2[2]) / (d2[2] if abs(d2[2]) > 1e-5 else -1.0)) * d2
             gap = float(np.linalg.norm(p1[:2] - p2[:2]))
             if gap < best_gap:
                 best_gap, best_z = gap, float(z_cand)
-        if best_gap > 0.012:
+        if best_gap > (0.012 if is_std_cube else 0.018):
             p1 = o1 + ((nz + 0.007 - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
             return np.array([float(np.clip(p1[0], 0.115, 0.33)), float(np.clip(p1[1], -0.18, 0.18)), nz])
         p_final = o2 + ((best_z - o2[2]) / (d2[2] if abs(d2[2]) > 1e-5 else -1.0)) * d2
-        z_out = float(np.clip(best_z - 0.008, 0.0165, 0.021)) if nz <= 0.025 else float(np.clip(best_z - 0.008, 0.015, 0.120))
+        z_out = float(np.clip(best_z - 0.008, 0.0165, 0.021)) if is_std_cube else float(np.clip(best_z - 0.016, 0.017, 0.088))
         return np.array([float(np.clip(p_final[0], 0.115, 0.33)), float(np.clip(p_final[1], -0.18, 0.18)), z_out])
 
     def refresh_step_targets(self, spine: Any, dag: dict[str, Any]) -> None:
         obbs = self.extract_top_obbs(spine.env.observe()["top_rgb"])
         for st in dag.get("steps", []):
-            if st.get("op") == "pick" and st.get("target") in ("red", "blue", "yellow"):
-                match = next((o for o in obbs if o["color"] == st["target"] and o["kind"] == "cube"), None)
+            if st.get("op") == "pick":
+                match = next((o for o in obbs if o["color"] == st.get("target") and o["kind"] in ("cube", "object")), None)
                 if match is not None:
                     st["xyz"], st["yaw"] = match["xyz"], match["yaw"]
 
     def build_turn0_packet(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray, obbs: list[dict[str, Any]]) -> tuple[bytes, str]:
+        """Encode 1:1 un-stitched top_cam 512x512 JPEG so VLM 0..1000 box_2d maps directly onto top_cam without 2x X shift."""
         t0 = time.perf_counter()
         top_512 = cv2.resize(top_rgb, (512, 512), interpolation=cv2.INTER_AREA)
-        wrist_512 = cv2.resize(wrist_rgb, (512, 512), interpolation=cv2.INTER_AREA)
         sx, sy = 512.0 / self.w, 512.0 / self.h
         for o in obbs:
             u, v = int(o["uv"][0] * sx), int(o["uv"][1] * sy)
@@ -275,7 +325,14 @@ class Eyes:
             cv2.circle(top_512, (u, v), 10, (255, 255, 0), 2)
             cv2.putText(top_512, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 0, 0), 4, cv2.LINE_AA)
             cv2.putText(top_512, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1, cv2.LINE_AA)
-        ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(np.hstack([top_512, wrist_512]), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 75])
-        compact = [{"id": o["id"], "c": o["color"], "k": o["kind"], "xyz": o["xyz"], "y": o["yaw"], **({"gap": o["min_gap_m"]} if "min_gap_m" in o else {})} for o in obbs]
+        ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(top_512, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
+        compact = [
+            {
+                "id": o["id"], "c": o["color"], "k": o["kind"], "xyz": o["xyz"], "y": o["yaw"],
+                **({"w90": o["wrap_mod90"]} if not o.get("wrap_mod90", True) else {}),
+                **({"gap": o["min_gap_m"]} if "min_gap_m" in o else {}),
+            }
+            for o in obbs
+        ]
         self.last_cv_wall_s += time.perf_counter() - t0
         return (jpg.tobytes() if ok else b""), json.dumps(compact, separators=(",", ":"))

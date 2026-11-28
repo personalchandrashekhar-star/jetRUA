@@ -30,7 +30,7 @@ def _fresh_priors(path: Path) -> None:
         "version": 1,
         "active": {
             "cam_xy_residual_m": [0.0, 0.0],
-            "cruise_speed_mps": 0.082,
+            "cruise_speed_mps": 0.135,
             "parallax_mode": "two_stop",
             "episodes_calibrated": 0,
             "residual_std_m": 1.0,

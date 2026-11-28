@@ -149,5 +149,144 @@ def test_red_vs_blue_color_disambiguation_and_hd_scaling() -> None:
         d_red_on_blue = mock_neon_plan("stack the red cube onto the blue cube", oj)
         assert d_red_on_blue["steps"][0]["target"] == "red"
         assert d_red_on_blue["steps"][1]["align_target"] == "blue"
+
+        d_on_top = mock_neon_plan("put blue cube on top of red cube", oj)
+        assert d_on_top["steps"][0]["target"] == "blue"
+        assert d_on_top["steps"][1]["align_target"] == "red"
     finally:
         env.close()
+
+
+def test_unstitched_turn0_unseen_foreground_and_selective_rebot() -> None:
+    import os
+    from jetrua.mock_oracle import mock_neon_plan
+
+    prev = os.environ.get("REFLEX_VLM_MODE")
+    os.environ["REFLEX_VLM_MODE"] = "mock"
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        obs = env.reset(seed=0)
+        eyes = Eyes(env.nominal_cameras())
+        # 1. Turn-0 JPEG is un-stitched 512x512 so 0..1000 box_2d maps 1:1 onto top_cam without 2x X shift
+        jpg, _ = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], [])
+        dec = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+        assert dec.shape == (512, 512, 3)
+        u_px, v_px = 240.0, 120.0
+        expected_xy = eyes.top_pixel_to_xy(u_px, v_px, z_plane=0.0175)
+        dag_b = {"task": "pick", "steps": [{"op": "pick", "target": "mug", "box_2d": [450, 700, 550, 800]}]}
+        eyes.resolve_step_boxes(dag_b)
+        assert float(np.linalg.norm(np.array(dag_b["steps"][0]["xyz"][:2]) - expected_xy)) < 0.002
+
+        # 2. Unseen non-HSV charcoal object on white table -> detected as kind=="object" & earnestly planned
+        synth = np.full((240, 320, 3), 232, dtype=np.uint8)
+        cv2.rectangle(synth, (145, 110), (175, 140), (45, 48, 52), -1)
+        fg_obbs = eyes.extract_top_obbs(synth)
+        assert any(o["kind"] == "object" for o in fg_obbs)
+        _, fg_json = eyes.build_turn0_packet(synth, synth, fg_obbs)
+        fg_plan = mock_neon_plan("pick up the dark block into the bin", fg_json)
+        assert len(fg_plan["steps"]) == 2 and fg_plan["steps"][0]["op"] == "pick"
+
+        # 3. _preflight_12ms rejects deep table-penetrating joint configurations via MuJoCo collision contacts
+        spine = Spine(env, z_floor_m=-0.20)
+        q_crash = np.array([0.0, 1.35, 0.95, 0.85, 0.0])
+        assert spine._preflight_12ms(q_crash, spine.jaw_lo) is False
+    finally:
+        env.close()
+
+    # 4. RebotArena respects selective ("pick only blue") and negative ("do not touch") instructions & reports vlm_calls=0 in mock mode
+    h_reb = jetrua.Harness.from_robot("rebot")
+    try:
+        r_noop = h_reb.run("do not touch anything", seed=0)
+        assert r_noop.success is False and r_noop.vlm_calls == 0 and h_reb.backend["env"].ctrl_steps == 0
+
+        r_blue = h_reb.run("pick only the blue cube into tray", seed=0)
+        assert r_blue.success is True and r_blue.vlm_calls == 0, r_blue.details
+        m, d = h_reb.backend["env"].model, h_reb.backend["env"].data
+        pr, pb = d.xpos[m.body("cube_red").id], d.xpos[m.body("cube_blue").id]
+        assert 0.365 <= pb[0] <= 0.475 and not (0.365 <= pr[0] <= 0.475)
+    finally:
+        h_reb.close()
+        if prev is None:
+            os.environ.pop("REFLEX_VLM_MODE", None)
+        else:
+            os.environ["REFLEX_VLM_MODE"] = prev
+
+
+def test_non_cube_physics_rotated_bar_tall_cylinder_and_concave_lblock() -> None:
+    """Prove end-to-end RGB-only grasping in MuJoCo on 3 non-cube, non-HSV objects (bar, tall cylinder, L-block)."""
+    import mujoco
+    from jetrua.mock_oracle import mock_neon_plan
+    from reflex.sim_bench import ASSETS_DIR, HOME_DEG, JOINTS
+
+    def _run_custom_shape(shape: str) -> tuple[bool, float]:
+        scene = mujoco.MjSpec.from_file(str(ASSETS_DIR / "tabletop.xml"))
+        arm = mujoco.MjSpec.from_file(str(ASSETS_DIR / "so101.xml"))
+        for name in ("timestep", "integrator", "cone", "iterations", "ls_iterations", "impratio"):
+            setattr(scene.option, name, getattr(arm.option, name))
+        scene.attach(arm, site="so101_mount", prefix="")
+        b = scene.worldbody.add_body(name="target_obj", pos=[0.22, -0.04, 0.04])
+        b.add_freejoint(name="target_obj_jnt")
+        if shape == "bar":
+            # 8.4 cm x 1.9 cm elongated charcoal bar rotated 38 deg (fails if treated as 90-deg symmetric cube!)
+            yaw_deg = 38.0
+            b.quat = [float(np.cos(np.deg2rad(yaw_deg / 2))), 0.0, 0.0, float(np.sin(np.deg2rad(yaw_deg / 2)))]
+            g = b.add_geom(name="bar_g", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.042, 0.0095, 0.015], mass=0.028, rgba=[0.22, 0.24, 0.27, 1.0])
+            g.condim, g.friction = 6, [1.8, 0.04, 0.005]
+        elif shape == "cylinder":
+            # 7.2 cm tall upright slate cylinder (tests unclamped 2-height parallax Z beyond 3.5 cm cube height)
+            b.pos = [0.22, -0.03, 0.045]
+            g = b.add_geom(name="cyl_g", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.015, 0.036, 0.0], mass=0.030, rgba=[0.28, 0.30, 0.34, 1.0])
+            g.condim, g.friction = 6, [1.8, 0.04, 0.005]
+        else:
+            # Concave L-block (two 7.2 cm x 1.8 cm arms: bbox centroid sits in empty air!)
+            g1 = b.add_geom(name="l_g1", type=mujoco.mjtGeom.mjGEOM_BOX, pos=[0.0, 0.026, 0.0], size=[0.036, 0.009, 0.015], mass=0.016, rgba=[0.24, 0.25, 0.28, 1.0])
+            g2 = b.add_geom(name="l_g2", type=mujoco.mjtGeom.mjGEOM_BOX, pos=[-0.027, -0.009, 0.0], size=[0.009, 0.026, 0.015], mass=0.016, rgba=[0.24, 0.25, 0.28, 1.0])
+            for g in (g1, g2):
+                g.condim, g.friction = 6, [1.8, 0.04, 0.005]
+
+        env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+        try:
+            env.renderer.close()
+            env.model = scene.compile()
+            env.substeps = max(1, round(0.02 / env.model.opt.timestep))
+            env.model.opt.timestep = 0.02 / env.substeps
+            env.data = mujoco.MjData(env.model)
+            env.renderer = mujoco.Renderer(env.model, 240, 320)
+            env.qadr = np.array([env.model.joint(n).qposadr[0] for n in JOINTS], dtype=int)
+            env.vadr = np.array([env.model.joint(n).dofadr[0] for n in JOINTS], dtype=int)
+            env.act_ids = np.array([env.model.actuator(n).id for n in JOINTS], dtype=int)
+            env.cam_pos0, env.cam_quat0 = env.model.cam_pos.copy(), env.model.cam_quat.copy()
+            # Hide all standard cubes & bins so ONLY the unseen non-HSV shape sits on the desk
+            for nm in ("cube_red", "cube_blue", "cube_yellow"):
+                env._hide_body(nm, free=True)
+            for nm in ("bin_green", "zone_red", "zone_blue", "zone_green"):
+                try:
+                    env.model.body_pos[env.model.body(nm).id] = [-4.0, -4.0, -1.0]
+                except Exception:
+                    pass
+            q_home = np.deg2rad(HOME_DEG)
+            env.data.qpos[env.qadr], env.data.ctrl[env.act_ids] = q_home, q_home
+            for _ in range(30):
+                mujoco.mj_step(env.model, env.data, nstep=env.substeps)
+            bid = env.model.body("target_obj").id
+            p0 = env.data.xpos[bid].copy()
+
+            obs = env.observe()
+            eyes = Eyes(env.nominal_cameras())
+            obbs = eyes.extract_top_obbs(obs["top_rgb"])
+            fg_only = [o for o in obbs if o["kind"] == "object"]
+            assert len(fg_only) == 1, f"{shape}: expected 1 unseen object OBB, got {fg_only}"
+            _, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
+            dag = mock_neon_plan(f"pick the {shape} into the bin", oj)
+            spine = Spine(env)
+            res = spine.execute_dag(dag, eyes=eyes)
+            p1 = env.data.xpos[bid].copy()
+            held = any(g.get("held") for g in res["grasp_history"])
+            disp = float(np.linalg.norm(p1[:2] - p0[:2]))
+            return held and disp > 0.06, disp
+        finally:
+            env.close()
+
+    for shp in ("bar", "cylinder", "lblock"):
+        ok, disp = _run_custom_shape(shp)
+        assert ok, f"Non-cube physics grasp/place failed on {shp} (disp={disp:.3f}m)"

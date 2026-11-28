@@ -28,9 +28,11 @@ class Spine:
         self, env: Any, cfg: EmbodimentConfig = SO101_CFG,
         z_floor_m: float = 0.005, max_speed_mps: float | None = None,
         keepout_boxes: list[tuple[list[float], list[float]]] | None = None,
+        wrist_cam_offset: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> None:
         self.env, self.cfg, self.m, self.d_real = env, cfg, env.model, env.data
         self.z_floor_m, self.max_speed_mps, self.keepout_boxes = float(z_floor_m), max_speed_mps, list(keepout_boxes or [])
+        self.wrist_cam_offset = wrist_cam_offset
         self.d_sandbox = mujoco.MjData(self.m)
         all_j = list(cfg.arm_joints) + [cfg.gripper_joint]
         act_names = list(cfg.arm_joints) + ["gripper"]
@@ -42,6 +44,8 @@ class Spine:
         self.arm_hi = self.m.actuator_ctrlrange[self.act_ids[: self.n_arm], 1].copy()
         self.jaw_lo, self.jaw_hi = float(self.m.actuator_ctrlrange[self.act_ids[-1], 0]), float(self.m.actuator_ctrlrange[self.act_ids[-1], 1])
         self.site_id, self.wrist_cam_id = self.m.site(cfg.tcp_site).id, self.m.camera(cfg.wrist_cam).id
+        self._arm_bids = {int(self.m.jnt_bodyid[self.m.joint(n).id]) for n in all_j}
+        self._jaw_bid = int(self.m.jnt_bodyid[self.m.joint(cfg.gripper_joint).id])
         self._sandbox_free_qadr = [int(self.m.jnt_qposadr[j]) for j in range(self.m.njnt) if self.m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
         self.q_empty_closed = self._calibrate_empty_jaw()
         self.cruise_speed = 0.15
@@ -49,8 +53,8 @@ class Spine:
 
     def _sync_sandbox(self, q_all: np.ndarray | None = None) -> None:
         mujoco.mj_resetData(self.m, self.d_sandbox)
-        for qa in self._sandbox_free_qadr:
-            self.d_sandbox.qpos[qa : qa + 3] = np.array([-5.0, -5.0, 0.5])
+        for idx, qa in enumerate(self._sandbox_free_qadr):
+            self.d_sandbox.qpos[qa : qa + 3] = np.array([-5.0 - 0.5 * idx, -5.0, 0.5])
         q = self.d_real.qpos[self.qadr] if q_all is None else q_all
         self.d_sandbox.qpos[self.qadr], self.d_sandbox.ctrl[self.act_ids] = q, q
         mujoco.mj_forward(self.m, self.d_sandbox)
@@ -81,8 +85,11 @@ class Spine:
 
     def fk_wrist_cam(self, q_rad: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         saved_pos, saved_quat = self.m.cam_pos[self.wrist_cam_id].copy(), self.m.cam_quat[self.wrist_cam_id].copy()
-        self.m.cam_pos[self.wrist_cam_id] = self.env.cam_pos0[self.wrist_cam_id]
-        self.m.cam_quat[self.wrist_cam_id] = self.env.cam_quat0[self.wrist_cam_id]
+        if self.wrist_cam_offset is not None:
+            self.m.cam_pos[self.wrist_cam_id], self.m.cam_quat[self.wrist_cam_id] = self.wrist_cam_offset[0], self.wrist_cam_offset[1]
+        else:
+            self.m.cam_pos[self.wrist_cam_id] = self.env.cam_pos0[self.wrist_cam_id]
+            self.m.cam_quat[self.wrist_cam_id] = self.env.cam_quat0[self.wrist_cam_id]
         self._sync_sandbox(q_rad)
         pos, rot = self.d_sandbox.cam_xpos[self.wrist_cam_id].copy(), self.d_sandbox.cam_xmat[self.wrist_cam_id].reshape(3, 3).copy()
         self.m.cam_pos[self.wrist_cam_id], self.m.cam_quat[self.wrist_cam_id] = saved_pos, saved_quat
@@ -101,7 +108,8 @@ class Spine:
         d_app = np.cos(pitch) * u_r + np.array([0.0, 0.0, np.sin(pitch)])
         d_app /= np.linalg.norm(d_app)
         y0 = ((yaw + np.pi / 4) % (np.pi / 2)) - np.pi / 4
-        y_cand = [y0, y0 + np.pi / 2] if wrap_mod90 else [yaw]
+        y_180 = ((yaw + np.pi / 2) % np.pi) - np.pi / 2
+        y_cand = [y0, y0 + np.pi / 2] if wrap_mod90 else [y_180, y_180 + (np.pi if y_180 < 0 else -np.pi)]
         pan_a = float(np.arctan2(target_xyz[1], target_xyz[0])) if self.cfg.is_linear_jaw else -float(np.arctan2(target_xyz[1], target_xyz[0]))
         seeds = [base_seed, np.array([pan_a, -0.5, 0.5, 1.2, 0.0, 0.0][: self.n_arm]),
                  np.array([pan_a, 0.9, 1.0, -0.4, 0.0, 0.0][: self.n_arm]) if self.cfg.is_linear_jaw else np.array([pan_a, 0.2, 0.2, 1.1, 0.0][: self.n_arm])]
@@ -135,6 +143,7 @@ class Spine:
         return best_q, best_err
 
     def _preflight_12ms(self, q_target: np.ndarray, jaw_ctrl: float) -> bool:
+        """Check TCP floor, keepout boxes, AND real MuJoCo table/self-collision contacts (`d_sandbox.ncon`)."""
         self._sync_sandbox(np.append(q_target, jaw_ctrl))
         p = self.d_sandbox.site_xpos[self.site_id]
         if float(p[2]) < self.z_floor_m:
@@ -142,6 +151,19 @@ class Spine:
         for lo, hi in self.keepout_boxes:
             if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
                 return False
+        mujoco.mj_collision(self.m, self.d_sandbox)
+        for ci in range(int(self.d_sandbox.ncon)):
+            con = self.d_sandbox.contact[ci]
+            if float(con.dist) < -0.004:
+                b1, b2 = int(self.m.geom_bodyid[con.geom1]), int(self.m.geom_bodyid[con.geom2])
+                if b1 not in self._arm_bids and b2 not in self._arm_bids:
+                    continue
+                n1, n2 = (self.m.geom(con.geom1).name or ""), (self.m.geom(con.geom2).name or "")
+                if "table" in (n1, n2):
+                    return False
+                adj = b1 == b2 or int(self.m.body_parentid[b1]) == b2 or int(self.m.body_parentid[b2]) == b1
+                if not adj and self._jaw_bid not in (b1, b2):
+                    return False
         return True
 
     def dryrun_waypoints(self, q_waypoints: list[np.ndarray], substeps: int = 8) -> dict[str, Any]:
@@ -227,18 +249,30 @@ class Spine:
             # Missed grasp: open jaw in place and hover just 5.5 cm directly above target for fast in-place retry
             self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.055]), y_use, jaw_val=self.cfg.jaw_max, speed=0.14, wrap_mod90=wrap, pitch=pitch)
             return False, stalled
+        triangulated = bool(eyes is not None and parallax and parallax_mode == "two_stop")
         held, stalled = _descend_grasp(np.array([xyz[0], xyz[1], z_grasp]), 0.065)
         if not held and eyes is not None:
             local_pts = (
                 (max(0.115, float(xyz[0])), float(np.clip(xyz[1], -0.16, 0.16)), max(z_grasp + 0.065, 0.095)),
                 (max(0.115, float(xyz[0])), float(np.clip(xyz[1] + 0.032, -0.14, 0.14)), max(z_grasp + 0.085, 0.115)),
             )
-            fix_xyz = self._wrist_scan(local_pts, eyes, target_hint, self.cfg.jaw_max, z_grasp + 0.010)
+            fix_xyz = self._wrist_scan(local_pts, eyes, target_hint, self.cfg.jaw_max, max(0.030, z_grasp + 0.015))
             if fix_xyz is not None and (max_jump is None or float(np.linalg.norm(fix_xyz[:2] - xyz[:2])) < max_jump):
                 xyz = np.array([fix_xyz[0], fix_xyz[1], z_grasp])
             held, stalled = _descend_grasp(xyz, 0.055)
+        # Earnest local multi-angle/offset exploration for unseen or asymmetric objects if still unheld
+        if not held:
+            is_known_cube = str(target_hint or "") in ("red", "blue", "yellow")
+            probe_trials = ((0.014, 0.0, yaw + 0.78), (-0.014, 0.0, yaw - 0.78)) if not is_known_cube else ()
+            for dx, dy, y_try in probe_trials:
+                cand_xyz = np.array([float(np.clip(xyz[0] + dx, 0.12, 0.33)), float(np.clip(xyz[1] + dy, -0.18, 0.18)), z_grasp])
+                yaw = y_try
+                held, stalled = _descend_grasp(cand_xyz, 0.055)
+                if held:
+                    xyz = cand_xyz
+                    break
         fk_pos, _ = self.fk_tcp(self.d_real.qpos[self.qadr])
-        self.grasp_history.append({"held": bool(held), "stalled": float(stalled), "raw_xy": raw_xy.tolist(), "fk_xy": [float(xyz[0]), float(xyz[1])], "tcp_z": float(fk_pos[2])})
+        self.grasp_history.append({"held": bool(held), "stalled": float(stalled), "triangulated": triangulated, "raw_xy": raw_xy.tolist(), "fk_xy": [float(xyz[0]), float(xyz[1])], "tcp_z": float(fk_pos[2])})
         return bool(held), xyz
 
     def place(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, stack_align: bool = False, target_hint: str | None = None) -> None:
@@ -297,7 +331,7 @@ class Spine:
         self.move_to_joints(np.deg2rad(HOME_DEG[: self.n_arm]), self.cfg.jaw_max, speed=0.45)
         obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"])
         for color, st, pheld in goals:
-            if (c := max((o for o in obbs if o["color"] == color and o["kind"] == "cube"), key=lambda o: o["area"], default=None)) is None: continue
+            if (c := max((o for o in obbs if o["color"] == color and o["kind"] in ("cube", "object")), key=lambda o: o["area"], default=None)) is None: continue
             c_xyz, stack, ptgt = np.array(c["xyz"], dtype=np.float64), bool(st.get("stack_align", False)), str(st.get("target") or "")
             align_col = str(st.get("align_target") or (ptgt if ptgt in ("red", "blue", "yellow") else "blue"))
             g = (next((o for o in obbs if o["color"] == align_col and o["kind"] == "cube"), None) if stack else

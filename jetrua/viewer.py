@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 import jetrua
-from jetrua.mock_oracle import mock_neon_plan
+from jetrua.mock_oracle import is_noop_instruction, mock_neon_plan
 from reflex import Brain, Eyes, SO101BenchEnv, Spine
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +28,23 @@ HW_PRIORS_PATH = ROOT / "artifacts" / "so101_hw_priors.json"
 CAM_CALIB_PATH = ROOT / "artifacts" / "so101_cam_calib.json"
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 REFRESH_INTERVAL_S = 30.0
+
+
+def _crop_16x9_resize(bgr: np.ndarray, w: int = 640, h: int = 360) -> np.ndarray:
+    """Center-crop camera frames (e.g. 4:3 640x480 webcams) to 16:9 before resizing so fx == fy square pixels hold."""
+    ih, iw = bgr.shape[:2]
+    target_ar = w / float(h)
+    cur_ar = iw / float(max(ih, 1))
+    if abs(cur_ar - target_ar) > 0.03:
+        if cur_ar < target_ar:
+            nh = max(1, int(round(iw / target_ar)))
+            y0 = max(0, (ih - nh) // 2)
+            bgr = bgr[y0 : y0 + nh, :]
+        else:
+            nw = max(1, int(round(ih * target_ar)))
+            x0 = max(0, (iw - nw) // 2)
+            bgr = bgr[:, x0 : x0 + nw]
+    return cv2.resize(bgr, (w, h))
 
 
 def _find_serial_ports() -> list[str]:
@@ -50,6 +67,7 @@ class ViewerRuntime:
         # Camera state: id -> {"label": str, "enabled": bool, "healthy": bool, "last_ts": float, "cap": Any}
         self.cameras: dict[str, dict[str, Any]] = {}
         self.disabled_cams: set[str] = set()
+        self._auto_muted_phys: set[str] = set()
         self.frames: dict[str, np.ndarray] = {}
 
         # Hardware / Sim state (lazy MuJoCo sim on worker thread avoids macOS CGL cross-thread deadlocks & 0 idle RAM)
@@ -112,6 +130,8 @@ class ViewerRuntime:
                             bot.bus.write_calibration(bot.calibration)
                         bot.bus.disable_torque()
                         self.hw_bot, self.serial_port, self.torque_on = bot, ports[0], False
+                        self.disabled_cams -= self._auto_muted_phys
+                        self._auto_muted_phys.clear()
                         self._log(f"Connected arm on {ports[0]}")
                     except Exception as exc:
                         self._log(f"Serial probe ({ports[0]}): {exc}")
@@ -120,6 +140,7 @@ class ViewerRuntime:
                 seen_phys = False
                 for idx in range(self.max_cams):
                     cid = f"cam_{idx}"
+                    role = "wrist" if idx == 0 else ("overhead" if idx == 1 else "side")
                     if cid in self.disabled_cams:
                         old = self.cameras.get(cid)
                         if old and old.get("cap") is not None:
@@ -130,6 +151,20 @@ class ViewerRuntime:
                         if cid in self.cameras:
                             self.cameras[cid].update({"enabled": False, "healthy": False, "cap": None})
                             seen_phys = True
+                        continue
+
+                    # In robot-less sim mode, auto-mute newly detected laptop webcams into topbar + chips so sim_top/sim_wrist stay visible!
+                    if self.hw_bot is None and cid not in self.cameras:
+                        probe_cap = cv2.VideoCapture(idx)
+                        ok_p = probe_cap.isOpened() and probe_cap.read()[0]
+                        probe_cap.release()
+                        if ok_p:
+                            self.disabled_cams.add(cid)
+                            self._auto_muted_phys.add(cid)
+                            self.cameras[cid] = {
+                                "id": cid, "index": idx, "label": f"cam_{idx} · {role}",
+                                "enabled": False, "healthy": False, "last_ts": time.time(), "cap": None,
+                            }
                         continue
 
                     cur = self.cameras.get(cid)
@@ -144,8 +179,7 @@ class ViewerRuntime:
                         new_cap = cv2.VideoCapture(idx)
                         ok, bgr = (new_cap.read() if new_cap.isOpened() else (False, None))
                         if ok and bgr is not None:
-                            self.frames[cid] = cv2.resize(bgr, (640, 360))
-                            role = "wrist" if idx == 0 else ("overhead" if idx == 1 else "side")
+                            self.frames[cid] = _crop_16x9_resize(bgr, 640, 360)
                             self.cameras[cid] = {
                                 "id": cid, "index": idx, "label": f"cam_{idx} · {role}",
                                 "enabled": True, "healthy": True, "last_ts": time.time(), "cap": new_cap,
@@ -158,8 +192,8 @@ class ViewerRuntime:
                     else:
                         seen_phys = True
 
-                # Remove virtual sim cameras if physical cameras exist; otherwise expose sim cameras
-                if seen_phys:
+                # Only hide sim cameras when a physical robot is actually connected and physical cameras exist
+                if self.hw_bot is not None and seen_phys:
                     for sc in ("sim_top", "sim_wrist"):
                         self.cameras.pop(sc, None)
                 else:
@@ -191,7 +225,7 @@ class ViewerRuntime:
                     if cap.isOpened():
                         ok, bgr = cap.read()
                         if ok and bgr is not None:
-                            self.frames[cid] = cv2.resize(bgr, (640, 360))
+                            self.frames[cid] = _crop_16x9_resize(bgr, 640, 360)
                             meta["last_ts"] = time.time()
                             meta["healthy"] = True
                         else:
@@ -214,6 +248,7 @@ class ViewerRuntime:
             want_on = (cid in self.disabled_cams) if enable is None else bool(enable)
             if want_on:
                 self.disabled_cams.discard(cid)
+                self._auto_muted_phys.discard(cid)
                 self._log(f"Enabled {cid}")
             else:
                 self.disabled_cams.add(cid)
@@ -289,13 +324,13 @@ class ViewerRuntime:
     def _execute_sim(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str]:
         low = prompt.lower()
         task = prompt if prompt in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep") else (
-            "so101_stack_cubes" if "stack" in low else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
+            "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
         )
         env = SO101BenchEnv(task, width=320, height=240)
         try:
             obs = env.reset(seed=int(time.time()) % 100)
-            self.frames["sim_top"] = cv2.resize(cv2.cvtColor(obs["top_rgb"], cv2.COLOR_RGB2BGR), (640, 360))
-            self.frames["sim_wrist"] = cv2.resize(cv2.cvtColor(obs["wrist_rgb"], cv2.COLOR_RGB2BGR), (640, 360))
+            self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(obs["top_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
+            self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(obs["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
             spine = Spine(env)
             br = Brain(priors_path=ROOT / "artifacts" / "viewer_sim_priors.json")
             eyes = Eyes(env.nominal_cameras(), priors=br.priors["active"])
@@ -303,7 +338,7 @@ class ViewerRuntime:
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
             eyes.resolve_step_boxes(dag)
-            if not dag.get("steps"):
+            if not dag.get("steps") and not is_noop_instruction(prompt):
                 dag = mock_neon_plan(prompt, oj, br.priors["active"])
             self._log(f"Turn-0 plan: {len(dag.get('steps', []))} step(s) for {task}")
 
@@ -324,14 +359,14 @@ class ViewerRuntime:
                     })
                 if stride[0] % 28 == 0:
                     o_now = env.observe()
-                    self.frames["sim_top"] = cv2.resize(cv2.cvtColor(o_now["top_rgb"], cv2.COLOR_RGB2BGR), (640, 360))
-                    self.frames["sim_wrist"] = cv2.resize(cv2.cvtColor(o_now["wrist_rgb"], cv2.COLOR_RGB2BGR), (640, 360))
+                    self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(o_now["top_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
+                    self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(o_now["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
 
             env.step_ctrl = _traced_step  # type: ignore[method-assign]
             res = spine.execute_dag(dag, eyes=eyes, priors=br.priors["active"])
             o_end = env.observe()
-            self.frames["sim_top"] = cv2.resize(cv2.cvtColor(o_end["top_rgb"], cv2.COLOR_RGB2BGR), (640, 360))
-            self.frames["sim_wrist"] = cv2.resize(cv2.cvtColor(o_end["wrist_rgb"], cv2.COLOR_RGB2BGR), (640, 360))
+            self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(o_end["top_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
+            self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(o_end["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
             ok, msg = env.check_success()
             br.update_priors_sync(ok, res, obbs)
             return ok, msg
@@ -376,7 +411,7 @@ class ViewerRuntime:
         h = jetrua.Harness.from_lerobot(
             _Bridge(self),
             calib_path=(CAM_CALIB_PATH if CAM_CALIB_PATH.exists() else None),
-            max_speed_mps=0.10,
+            max_speed_mps=0.14,
             z_floor_m=0.010,
             dry_run=False,
         )

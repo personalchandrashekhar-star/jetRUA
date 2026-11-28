@@ -82,12 +82,17 @@ class AgyNeonStream:
                 self.last_error, self.status = str(exc), "error"
         threading.Thread(target=_bg, daemon=True).start()
 
-    def ask_dag(self, task: str, priors_xy: list[float], obb_json: str) -> tuple[str, dict[str, int], float]:
+    def ask_dag(self, task: str, priors_xy: list[float], obb_json: str, jpg_bytes: bytes = b"") -> tuple[str, dict[str, int], float]:
         t0 = time.perf_counter()
         with self._lock:
             if self._proc is None or self._proc.poll() is not None or self.turns >= 12:
                 self._spawn()
-            res = self._send_raw(f"Do NOT call tools. Return ONLY minified JSON. task={task} priors={json.dumps(priors_xy)} obbs={obb_json}")
+            img_ref = ""
+            if jpg_bytes:
+                img_path = Path(self._cwd) / "turn0.jpg"
+                img_path.write_bytes(jpg_bytes)
+                img_ref = f" @{img_path.name}"
+            res = self._send_raw(f"Do NOT call shell/write tools. Inspect{img_ref} and return ONLY minified JSON. task={task} priors={json.dumps(priors_xy)} obbs={obb_json}")
             self.status = "ready"
             return str(res.get("response", "{}")), self._update_delta(res.get("usage") or {}), time.perf_counter() - t0
 
@@ -186,7 +191,7 @@ def load_priors(path: Path) -> dict[str, Any]:
         return json.loads(path.read_text())
     return {
         "version": 1,
-        "active": {"cam_xy_residual_m": [0.0, 0.0], "cruise_speed_mps": 0.095, "parallax_mode": "two_stop", "episodes_calibrated": 0, "residual_std_m": 1.0, "residual_history": []},
+        "active": {"cam_xy_residual_m": [0.0, 0.0], "cruise_speed_mps": 0.135, "parallax_mode": "two_stop", "episodes_calibrated": 0, "residual_std_m": 1.0, "residual_history": []},
         "last_good_snapshot": {}, "canary": {"promoted": False, "rollback_count": 0, "last_event": "init"},
     }
 
@@ -234,7 +239,7 @@ class Brain:
                 self.last_usage = {"error": str(exc), "source": "llm-error"}
         if stream is not None and live_ok:
             try:
-                raw_txt, u, dt = stream.ask_dag(task, self.priors["active"]["cam_xy_residual_m"], obb_json)
+                raw_txt, u, dt = stream.ask_dag(task, self.priors["active"]["cam_xy_residual_m"], obb_json, jpg_bytes=jpg_bytes)
                 tok = int(u.get("fresh_tokens", 0)); self.tokens_spent += tok
                 self.last_usage = {**u, "model": stream.model, "raw": raw_txt, "source": "gemini-ultra"}
                 return parse_and_clamp_dag(raw_txt, task, obb_json, workspace_bounds=workspace_bounds), dt, tok
@@ -247,7 +252,7 @@ class Brain:
         return {"task": task, "steps": []}, time.perf_counter() - t0, 0
 
     def update_priors_sync(self, success: bool, spine_res: dict[str, Any], raw_obbs: list[dict[str, Any]]) -> dict[str, Any]:
-        """Encoder-derived residual update + Canary promotion/rollback."""
+        """Encoder-derived residual update (only from true 2-stop triangulated grasps) + >=3-sample Canary gate."""
         with self._lock:
             p, act, can = self.priors, self.priors["active"], self.priors["canary"]
             if can.get("promoted") and (not success or int(spine_res.get("misses", 0)) >= 2):
@@ -255,16 +260,21 @@ class Brain:
                 can["promoted"], can["rollback_count"], can["last_event"] = False, int(can.get("rollback_count", 0)) + 1, "rollback"
                 save_priors(self.priors_path, p)
                 return p
-            deltas = [(np.array(gh["fk_xy"]) - np.array(gh["raw_xy"])).tolist() for gh in spine_res.get("grasp_history", []) if gh.get("held") and np.linalg.norm(np.array(gh["fk_xy"]) - np.array(gh["raw_xy"])) < 0.06]
+            # Only integrate residuals from 2-stop triangulated grasps (prevents single_flyby plane-height bias drift!)
+            deltas = [
+                (np.array(gh["fk_xy"]) - np.array(gh["raw_xy"])).tolist()
+                for gh in spine_res.get("grasp_history", [])
+                if gh.get("held") and gh.get("triangulated", True) and np.linalg.norm(np.array(gh["fk_xy"]) - np.array(gh["raw_xy"])) < 0.06
+            ]
             if deltas:
                 cur_res = np.asarray(act.get("cam_xy_residual_m", [0.0, 0.0]), dtype=np.float64)
                 hist = (list(act.get("residual_history", [])) + [(cur_res + np.asarray(d)).tolist() for d in deltas])[-8:]
                 arr = np.asarray(hist, dtype=np.float64)
                 act["residual_history"] = [[round(float(x), 4), round(float(y), 4)] for x, y in hist]
                 act["cam_xy_residual_m"] = [round(float(v), 4) for v in arr.mean(axis=0)]
-                act["residual_std_m"] = round(float(np.linalg.norm(arr.std(axis=0))), 5)
+                act["residual_std_m"] = round(float(np.linalg.norm(arr.std(axis=0))), 5) if len(hist) >= 2 else 1.0
                 act["episodes_calibrated"] = int(act.get("episodes_calibrated", 0)) + 1
-                if act["episodes_calibrated"] >= 1 and act["residual_std_m"] < 0.015 and not can.get("promoted"):
+                if len(hist) >= 3 and act["residual_std_m"] < 0.015 and not can.get("promoted"):
                     p["last_good_snapshot"] = copy.deepcopy(act)
                     act["parallax_mode"], act["cruise_speed_mps"] = "single_flyby", 0.155
                     can["promoted"], can["last_event"] = True, "promoted"

@@ -33,13 +33,23 @@ def test_canary_promotion_and_rollback(tmp_path: Path) -> None:
     assert brain.priors["active"]["parallax_mode"] == "two_stop"
     assert brain.priors["canary"]["promoted"] is False
 
-    # Ep 1 valid grasp promotes Canary to single_flyby + 0.155 m/s
+    # Ep 1 single sample calibrates residual but does NOT prematurely promote Canary (requires >=3 consistent grasps)
     brain.submit_episode_async(
         True,
-        {"misses": 0, "grasp_history": [{"held": True, "raw_xy": [0.24, 0.02], "fk_xy": [0.22, 0.01]}]},
+        {"misses": 0, "grasp_history": [{"held": True, "triangulated": True, "raw_xy": [0.24, 0.02], "fk_xy": [0.22, 0.01]}]},
         [],
     )
     brain.flush_watchdog()
+    assert brain.priors["canary"]["promoted"] is False
+    assert brain.priors["active"]["cam_xy_residual_m"] == [-0.02, -0.01]
+
+    # Ep 2 + Ep 3 consistent triangulated grasps promote Canary to single_flyby + 0.155 m/s
+    for _ in range(2):
+        brain.update_priors_sync(
+            True,
+            {"misses": 0, "grasp_history": [{"held": True, "triangulated": True, "raw_xy": [0.22, 0.01], "fk_xy": [0.22, 0.01]}]},
+            [],
+        )
     assert brain.priors["canary"]["promoted"] is True
     assert brain.priors["active"]["parallax_mode"] == "single_flyby"
     assert brain.priors["active"]["cam_xy_residual_m"] == [-0.02, -0.01]
@@ -49,4 +59,4 @@ def test_canary_promotion_and_rollback(tmp_path: Path) -> None:
     assert brain.priors["canary"]["promoted"] is False
     assert brain.priors["canary"]["rollback_count"] == 1
     assert brain.priors["active"]["parallax_mode"] == "two_stop"
-    assert brain.priors["active"]["cruise_speed_mps"] == 0.095
+    assert brain.priors["active"]["cruise_speed_mps"] == 0.135

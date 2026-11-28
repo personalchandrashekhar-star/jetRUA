@@ -30,10 +30,26 @@ def main(argv: list[str] | None = None) -> int:
     argv_use = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(["view", *argv_use] if (not argv_use or argv_use[0].startswith("-")) else argv_use)
     if args.cmd == "info":
+        import cv2
         from jetrua.llm import active_config
+        from jetrua.viewer import _find_serial_ports
         from reflex.sim_bench import query_memory_mb
         ram, vram = query_memory_mb()
-        print(json.dumps({"jetrua": "0.1.0", "llm": active_config(), "ram_mb": ram, "vram_mb": vram, "robots": ["rebot", "bimanual_yam", "so101", "*.usd/*.urdf/*.xml"]}, indent=2))
+        ports = _find_serial_ports()
+        cams = []
+        for idx in range(3):
+            cap = cv2.VideoCapture(idx)
+            if cap.isOpened():
+                ok, fr = cap.read()
+                if ok and fr is not None:
+                    cams.append({"id": f"cam_{idx}", "resolution": f"{fr.shape[1]}x{fr.shape[0]}"})
+                cap.release()
+        print(json.dumps({
+            "jetrua": "0.1.0", "llm": active_config(),
+            "serial_ports": ports, "detected_cameras": cams,
+            "ram_mb": ram, "vram_mb": vram,
+            "robots": ["rebot", "bimanual_yam", "so101", "*.usd/*.urdf/*.xml"],
+        }, indent=2))
     elif args.cmd == "auth":
         from jetrua.llm import connect
         print(json.dumps(connect(args.paste, model=args.model), indent=2))

@@ -7,8 +7,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-from jetrua.viewer import start_viewer_server
+from jetrua.viewer import _crop_16x9_resize, start_viewer_server
 from reflex.brain import Brain, parse_and_clamp_dag
+import numpy as np
 
 
 def test_parse_normalizes_obb_ids_and_canary_promotion(tmp_path: Path) -> None:
@@ -17,10 +18,26 @@ def test_parse_normalizes_obb_ids_and_canary_promotion(tmp_path: Path) -> None:
     assert dag["steps"][0]["target"] == "red" and dag["steps"][1]["target"] == "bin" and dag["steps"][1]["xyz"][2] >= 0.036
 
     br = Brain(priors_path=tmp_path / "priors.json")
-    p = br.update_priors_sync(True, {"misses": 0, "grasp_history": [{"held": True, "raw_xy": [0.20, 0.0], "fk_xy": [0.21, -0.01]}]}, [])
-    assert p["canary"]["promoted"] is True and p["active"]["parallax_mode"] == "single_flyby"
+    # 1 sample must NOT prematurely promote Canary (std([x]) == 0 hole fixed)
+    p1 = br.update_priors_sync(True, {"misses": 0, "grasp_history": [{"held": True, "triangulated": True, "raw_xy": [0.20, 0.0], "fk_xy": [0.21, -0.01]}]}, [])
+    assert p1["canary"]["promoted"] is False
+    # Untriangulated single_flyby grasps must NOT drift cam_xy_residual_m
+    res_before = list(p1["active"]["cam_xy_residual_m"])
+    p_flyby = br.update_priors_sync(True, {"misses": 0, "grasp_history": [{"held": True, "triangulated": False, "raw_xy": [0.20, 0.0], "fk_xy": [0.25, -0.05]}]}, [])
+    assert p_flyby["active"]["cam_xy_residual_m"] == res_before
+    # >=3 consistent triangulated grasps promote Canary cleanly
+    br.update_priors_sync(True, {"misses": 0, "grasp_history": [{"held": True, "triangulated": True, "raw_xy": [0.20, 0.0], "fk_xy": [0.20, 0.0]}]}, [])
+    p3 = br.update_priors_sync(True, {"misses": 0, "grasp_history": [{"held": True, "triangulated": True, "raw_xy": [0.20, 0.0], "fk_xy": [0.20, 0.0]}]}, [])
+    assert p3["canary"]["promoted"] is True and p3["active"]["parallax_mode"] == "single_flyby"
     p_rb = br.update_priors_sync(False, {"misses": 2, "grasp_history": []}, [])
     assert p_rb["canary"]["promoted"] is False and p_rb["canary"]["rollback_count"] == 1
+
+    # 4:3 (480x640) webcam frame is center-cropped to 16:9 without vertical squish
+    raw_4x3 = np.zeros((480, 640, 3), dtype=np.uint8)
+    raw_4x3[200:280, 280:360] = 255  # 80x80 square in center
+    cropped = _crop_16x9_resize(raw_4x3, 640, 360)
+    ys, xs = np.where(cropped[:, :, 0] > 128)
+    assert abs((ys.max() - ys.min()) - (xs.max() - xs.min())) <= 2
 
 
 def _req(url: str, method: str = "GET", body: dict | None = None) -> dict:

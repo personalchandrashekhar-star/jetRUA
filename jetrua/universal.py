@@ -20,7 +20,11 @@ from reflex.brain import Brain
 from reflex.eyes import Eyes
 from reflex.sim_bench import JOINTS, SO101BenchEnv, TASKS
 from reflex.spine import Spine
-from jetrua.mock_oracle import mock_neon_plan
+from jetrua.mock_oracle import is_noop_instruction, mock_neon_plan
+
+
+def _vlm_calls(br: Brain) -> int:
+    return 0 if str(br.last_usage.get("source") or "mock") in ("mock", "llm-error", "ultra-error") else 1
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -422,22 +426,33 @@ class RebotArena:
             imgs[cam] = self.renderer.render().copy()
         return {**imgs, "qpos": self.data.qpos[14:22].copy()}
 
-    def check_success(self) -> tuple[bool, str]:
+    def check_success(self, targets: tuple[str, ...] = ("red", "blue")) -> tuple[bool, str]:
         """Ground-truth evaluation only (reads body xpos strictly for scoring)."""
+        if not targets:
+            return False, "noop_targets"
         pr, pb = self.data.xpos[self.model.body("cube_red").id], self.data.xpos[self.model.body("cube_blue").id]
         ok_r = bool(0.365 <= pr[0] <= 0.475 and abs(pr[1]) <= 0.068 and pr[2] < 0.055)
         ok_b = bool(0.365 <= pb[0] <= 0.475 and abs(pb[1]) <= 0.068 and pb[2] < 0.055)
-        return ok_r and ok_b, f"red={pr.round(3).tolist()} blue={pb.round(3).tolist()}"
+        by_c = {"red": ok_r, "blue": ok_b}
+        ok = all(by_c[t] for t in targets if t in by_c) and all(not by_c[o] for o in ("red", "blue") if o not in targets)
+        return ok, f"red={pr.round(3).tolist()} blue={pb.round(3).tolist()}"
 
-    def run_closed_loop(self, seed: int = 0, do_reset: bool = True, step_fn: Any = None, phase_fn: Any = None) -> tuple[bool, float, str]:
-        """RGB-only closed-loop pick-and-place of red & blue cubes into tray using mink QP IK."""
+    def run_closed_loop(
+        self, seed: int = 0, do_reset: bool = True, step_fn: Any = None, phase_fn: Any = None,
+        targets: tuple[str, ...] = ("red", "blue"),
+    ) -> tuple[bool, float, str]:
+        """RGB-only closed-loop pick-and-place of requested cube(s) into tray using mink QP IK."""
         if do_reset:
             self.reset(seed=seed)
+        if not targets:
+            return False, round(self.ctrl_steps * 0.02, 2), "noop_instruction"
         det = self.detect_targets_from_rgb()
-        if not all(k in det for k in ("red", "blue", "tray")):
+        if not all(k in det for k in (*targets, "tray")):
             return False, round(self.ctrl_steps * 0.02, 2), f"missing_rgb_targets:{list(det)}"
         tx, ty = float(det["tray"][0]), float(det["tray"][1])
-        for key, place_y in (("red", ty - 0.028), ("blue", ty + 0.028)):
+        slot_y = {"red": ty - 0.028, "blue": ty + 0.028}
+        for key in targets:
+            place_y = slot_y.get(key, ty)
             cx, cy = float(det[key][0]), float(det[key][1])
             if phase_fn:
                 phase_fn(f"Pick {key} cube (mink DAQP)")
@@ -453,7 +468,7 @@ class RebotArena:
             self._move_smooth(q_pl, 0.002, 32, 10, step_fn)
             self._move_smooth(q_pl, 0.042, 20, 8, step_fn)
             self._move_smooth(self.solve_mink([tx, place_y, 0.16]), 0.042, 28, 8, step_fn)
-        ok, msg = self.check_success()
+        ok, msg = self.check_success(targets=targets)
         return ok, round(self.ctrl_steps * 0.02, 2), msg
 
     def close(self) -> None:
@@ -626,11 +641,15 @@ def calibrate_top_camera(
 
 def load_camera_calibration(path: str | Path) -> dict[str, Any]:
     raw = json.loads(Path(path).read_text())
-    return {
+    out = {
         **raw,
         "top_pos": np.asarray(raw["top_pos"], dtype=np.float64),
         "top_quat": np.asarray(raw["top_quat"], dtype=np.float64),
     }
+    if "wrist_cam_pos" in raw and "wrist_cam_quat" in raw:
+        out["wrist_cam_pos"] = np.asarray(raw["wrist_cam_pos"], dtype=np.float64)
+        out["wrist_cam_quat"] = np.asarray(raw["wrist_cam_quat"], dtype=np.float64)
+    return out
 
 
 def from_lerobot(robot: Any, use_degrees: bool = True, **kw: Any) -> LeRobotAdapter:
@@ -644,6 +663,7 @@ class _LeRobotEnvBridge:
     def __init__(self, adapter: LeRobotAdapter) -> None:
         self.adapter, sim = adapter, adapter._sim_env
         self.model, self.data, self.cam_pos0, self.cam_quat0, self.dispatched = sim.model, sim.data, sim.cam_pos0, sim.cam_quat0, 0
+        self._last_jaw = -999.0
 
     def step_ctrl(self, q_rad: np.ndarray) -> None:
         q_arr = np.asarray(q_rad, dtype=np.float64)[: len(self.adapter._jnt_keys)]
@@ -682,7 +702,12 @@ class LeRobotAdapter:
         for cn in ("cube_red", "cube_blue", "cube_yellow"):
             self._sim_env._hide_body(cn, free=True)
         mujoco.mj_forward(self._sim_env.model, self._sim_env.data)
-        self._spine = Spine(self._sim_env, **({"cfg": embodiment} if embodiment is not None else {}), z_floor_m=z_floor_m, max_speed_mps=max_speed_mps, keepout_boxes=keepout_boxes)
+        w_off = (
+            (np.asarray(self._custom_cams["wrist_cam_pos"], dtype=np.float64), np.asarray(self._custom_cams["wrist_cam_quat"], dtype=np.float64))
+            if isinstance(self._custom_cams, dict) and "wrist_cam_pos" in self._custom_cams and "wrist_cam_quat" in self._custom_cams
+            else None
+        )
+        self._spine = Spine(self._sim_env, **({"cfg": embodiment} if embodiment is not None else {}), z_floor_m=z_floor_m, max_speed_mps=max_speed_mps, keepout_boxes=keepout_boxes, wrist_cam_offset=w_off)
         self._bridge = _LeRobotEnvBridge(self)
         self._spine.env = self._bridge
         jnames = list(self._spine.cfg.arm_joints) + [self._spine.cfg.gripper_joint]
@@ -730,10 +755,12 @@ class LeRobotAdapter:
         obbs = eyes.extract_top_obbs(top) if bool(np.any(top > 0)) else []
         jpg, oj = eyes.build_turn0_packet(top, wrist, obbs)
         low = instruction.lower()
-        task_key = instruction if instruction in TASKS else ("so101_stack_cubes" if "stack" in low else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place")
+        task_key = instruction if instruction in TASKS else (
+            "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
+        )
         dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
         eyes.resolve_step_boxes(dag)
-        if not dag.get("steps"):
+        if not dag.get("steps") and not is_noop_instruction(instruction):
             dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
         replan_cb = None
         if self.allow_replan:
@@ -747,8 +774,6 @@ class LeRobotAdapter:
         if dag.get("steps"):
             res = self._spine.execute_dag(dag, eyes=(eyes if (obbs or any("box_2d" in s for s in dag["steps"])) else None), priors=br.priors["active"], replan_fn=replan_cb)
         else:
-            self._spine.move_tcp(np.array([0.22, 0.04, 0.08]), 0.0, jaw_val=self._spine.cfg.jaw_max, speed=0.45)
-            self._spine.move_tcp(np.array([0.22, -0.04, 0.05]), 0.0, jaw_val=self._spine.cfg.jaw_min, speed=0.45)
             res = {"misses": 0, "grasp_history": [], "ep_cam_delta": [0.0, 0.0]}
         dispatched = self._bridge.dispatched
         if hasattr(self.robot, "check_success") and callable(self.robot.check_success):
@@ -763,36 +788,51 @@ class LeRobotAdapter:
             ok = bool(hw_held) if gh else bool(self.dry_run and dispatched > 0)
             tag = "actions_dispatched_hw_held" if hw_held else "actions_dispatched_unverified_hw"
             details = f"{tag} steps={dispatched} dry_run={self.dry_run}"
-        return RunResult(ok, round(time.perf_counter() - t0, 3), 1, tok, "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
+        return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(br), tok, "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
 
 
-def _run_custom_mujoco(spec: dict[str, Any], instruction: str) -> RunResult:
-    """Execute honest closed-loop Eyes + mink QP IK pick/lift/translate on custom MJCF/URDF/USD."""
+def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | None = None) -> RunResult:
+    """Execute honest closed-loop Eyes + Brain + mink QP IK pick/lift/translate on custom MJCF/URDF/USD."""
     t0, m = time.perf_counter(), spec["model"]
     d = spec.get("data") or mujoco.MjData(m)
     mujoco.mj_resetData(m, d)
     mujoco.mj_forward(m, d)
     arm_jnts, tcp_site = list(spec.get("arm_joints") or []), spec.get("tcp_site") or ""
     if not arm_jnts or not tcp_site:
-        return RunResult(False, round(time.perf_counter() - t0, 4), 1, 0, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} missing_tcp_or_joints")
-    target_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "cube_red")
-    if target_bid < 0:
-        target_bid = next((int(m.jnt_bodyid[j]) for j in range(m.njnt) if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE), -1)
-    if target_bid < 0:
-        return RunResult(False, round(time.perf_counter() - t0, 4), 1, 0, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} no_movable_target")
-    p0, top_cam = d.xpos[target_bid].copy(), spec.get("top_cam") or ""
+        return RunResult(False, round(time.perf_counter() - t0, 4), 0, 0, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} missing_tcp_or_joints")
+    free_bids = [int(m.jnt_bodyid[j]) for j in range(m.njnt) if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
+    if not free_bids:
+        return RunResult(False, round(time.perf_counter() - t0, 4), 0, 0, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} no_movable_target")
+    top_cam = spec.get("top_cam") or ""
     if not top_cam or mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, top_cam) < 0:
-        return RunResult(False, round(time.perf_counter() - t0, 4), 1, 0, spec["kind"], instruction, [0.0, 0.0], "missing_top_cam")
+        return RunResult(False, round(time.perf_counter() - t0, 4), 0, 0, spec["kind"], instruction, [0.0, 0.0], "missing_top_cam")
+    w_cam = spec.get("wrist_cam") or ""
     ren = mujoco.Renderer(m, 240, 320)
     ren.update_scene(d, camera=top_cam)
     top_rgb = ren.render().copy()
+    if w_cam and mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, w_cam) >= 0:
+        ren.update_scene(d, camera=w_cam)
+        wrist_rgb = ren.render().copy()
+    else:
+        wrist_rgb = np.zeros_like(top_rgb)
     ren.close()
     cid = m.camera(top_cam).id
-    obbs = Eyes({"width": 320, "height": 240, "top_pos": m.cam_pos[cid], "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}).extract_top_obbs(top_rgb)
-    match = next((o for o in obbs if o["color"] == "red"), obbs[0] if obbs else None)
-    if match is None:
-        return RunResult(False, round(time.perf_counter() - t0, 4), 1, 0, spec["kind"], instruction, [0.0, 0.0], "target_not_detected_from_rgb")
-    target_xyz = np.array(match["xyz"], dtype=np.float64)
+    br = brain or Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json")
+    eyes = Eyes({"width": 320, "height": 240, "top_pos": m.cam_pos[cid], "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"])
+    obbs = eyes.extract_top_obbs(top_rgb)
+    jpg, oj = eyes.build_turn0_packet(top_rgb, wrist_rgb, obbs)
+    dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
+    eyes.resolve_step_boxes(dag)
+    calls = _vlm_calls(br)
+    if is_noop_instruction(instruction):
+        return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} noop_instruction")
+    st0 = next((s for s in dag.get("steps", []) if s.get("op") in ("pick", "push", "sweep", "move")), None)
+    match = next((o for o in obbs if st0 and o["color"] == st0.get("target")), obbs[0] if obbs else None)
+    if st0 is None and match is None:
+        return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], "target_not_detected_from_rgb")
+    target_xyz = np.array(st0["xyz"] if (st0 and "box_2d" in st0) else (match["xyz"] if match is not None else st0["xyz"]), dtype=np.float64)
+    target_bid = min(free_bids, key=lambda bid: float(np.linalg.norm(d.xpos[bid][:2] - target_xyz[:2])))
+    p0 = d.xpos[target_bid].copy()
     grip_jnts = [m.joint(i).name for i in range(m.njnt) if m.joint(i).name and ("grip" in m.joint(i).name.lower() or "finger" in m.joint(i).name.lower())]
     freeze_dofs, sid = _collect_freeze_dofs(m), m.site(tcp_site).id
     arm_act_ids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n) for n in arm_jnts]
@@ -839,7 +879,7 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str) -> RunResult:
     step_to(solve_ik(np.array([tx - 0.04, ty + 0.08, tz + 0.09])), 0.020, steps=65)
     p1 = d.xpos[target_bid].copy()
     moved_dz, moved_dxy = float(p1[2] - p0[2]), float(np.linalg.norm(p1[:2] - p0[:2]))
-    return RunResult(bool(moved_dz > 0.025 or moved_dxy > 0.025), round(time.perf_counter() - t0, 4), 1, 0, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} src=eyes_top_cam dz={moved_dz:.3f} dxy={moved_dxy:.3f}")
+    return RunResult(bool(moved_dz > 0.025 or moved_dxy > 0.025), round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} src=eyes_top_cam dz={moved_dz:.3f} dxy={moved_dxy:.3f}")
 
 
 class Harness:
@@ -873,26 +913,49 @@ class Harness:
         if isinstance(self.backend, LeRobotAdapter):
             return self.backend.run(instruction, brain=self.brain)
         env = self.backend["env"] if isinstance(self.backend, dict) and "env" in self.backend else None
+        low = instruction.lower()
         if isinstance(env, BimanualYAMArena):
-            env.task = "shape_sorting" if "sort" in instruction.lower() else "packing"
-            ok, sim_s, details = env.run_closed_loop(task=env.task, seed=seed)
-            return RunResult(ok, sim_s, 1, 0, "bimanual_yam", env.task, [0.0, 0.0], details)
+            env.task = "shape_sorting" if "sort" in low else "packing"
+            obs = env.reset(seed=seed)
+            cid = env.model.camera("top_cam").id
+            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0})
+            obbs = eyes.extract_top_obbs(obs["top_cam"])
+            jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs)
+            _, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
+            if is_noop_instruction(instruction):
+                return RunResult(False, 0.0, _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], "noop_instruction")
+            ok, sim_s, details = env.run_closed_loop(task=env.task, seed=seed, do_reset=False)
+            return RunResult(ok, sim_s, _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], details)
         if isinstance(env, RebotArena):
-            ok, sim_s, details = env.run_closed_loop(seed=seed)
-            return RunResult(ok, sim_s, 1, 0, "rebot", env.task, [0.0, 0.0], details)
+            obs = env.reset(seed=seed)
+            cid = env.model.camera("top_cam").id
+            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
+            obbs = eyes.extract_top_obbs(obs["top_cam"])
+            jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["wrist_cam"], obbs)
+            dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)))
+            if is_noop_instruction(instruction):
+                targets: tuple[str, ...] = ()
+            else:
+                explicit = tuple(c for c in ("red", "blue") if c in low)
+                from_dag = tuple(dict.fromkeys(str(s.get("target")) for s in dag.get("steps", []) if s.get("op") == "pick" and s.get("target") in ("red", "blue")))
+                targets = explicit if 0 < len(explicit) < 2 else (from_dag if (from_dag and _vlm_calls(self.brain) > 0) else ("red", "blue"))
+            ok, sim_s, details = env.run_closed_loop(seed=seed, do_reset=False, targets=targets)
+            return RunResult(ok, sim_s, _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], details)
         if isinstance(env, SO101BenchEnv):
-            low = instruction.lower()
-            task = instruction if instruction in TASKS else ("so101_stack_cubes" if "stack" in low else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place")
+            task = instruction if instruction in TASKS else (
+                "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
+            )
             env.task = task
             obs = env.reset(seed=seed)
             eyes = Eyes(env.nominal_cameras(), priors=self.brain.priors["active"])
             obbs = eyes.extract_top_obbs(obs["top_rgb"])
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
-            if not dag.get("steps"):
+            eyes.resolve_step_boxes(dag)
+            if not dag.get("steps") and not is_noop_instruction(instruction):
                 dag = mock_neon_plan(instruction, oj, self.brain.priors["active"])
             res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"])
             ok, msg = env.check_success()
             self.brain.update_priors_sync(ok, res, obbs)
-            return RunResult(ok, round(env.ctrl_steps * 0.02, 2), 1, tok, "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], msg)
-        return _run_custom_mujoco(self.backend, instruction)
+            return RunResult(ok, round(env.ctrl_steps * 0.02, 2), _vlm_calls(self.brain), tok, "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], msg)
+        return _run_custom_mujoco(self.backend, instruction, brain=self.brain)
