@@ -18,13 +18,19 @@ def _quat_to_mat(q: np.ndarray) -> np.ndarray:
 class Eyes:
     """Zero-depth dual-camera perception with 2-height wrist parallax & SoM stitching."""
 
-    def __init__(self, nominal_cams: dict[str, Any], priors: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        nominal_cams: dict[str, Any],
+        priors: dict[str, Any] | None = None,
+        workspace_bounds: tuple[tuple[float, float], tuple[float, float]] = ((0.08, 0.36), (-0.22, 0.22)),
+    ) -> None:
         self.w, self.h = int(nominal_cams["width"]), int(nominal_cams["height"])
         self.top_pos = np.asarray(nominal_cams["top_pos"], dtype=np.float64)
         self.top_rot = _quat_to_mat(np.asarray(nominal_cams["top_quat"], dtype=np.float64))
         self.top_fy = (self.h / 2.0) / np.tan(np.deg2rad(float(nominal_cams["top_fovy"])) / 2.0)
         self.wrist_fy = (self.h / 2.0) / np.tan(np.deg2rad(float(nominal_cams["wrist_fovy"])) / 2.0)
         self.priors, self.last_cv_wall_s = priors or {}, 0.0
+        self.ws_x, self.ws_y = workspace_bounds
 
     def _ray_from_pixel(self, u: float, v: float, cam_pos: np.ndarray, cam_rot: np.ndarray, fy: float) -> tuple[np.ndarray, np.ndarray]:
         d_cam = np.array([(u - self.w / 2.0) / fy, -(v - self.h / 2.0) / fy, -1.0], dtype=np.float64)
@@ -112,10 +118,48 @@ class Eyes:
             out.append({"id": str(i), "color": str(b.get("color") or lbl), "kind": kind, "uv": [round(u, 1), round(v, 1)], "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175], "yaw": 0.0})
         return out
 
+    def resolve_step_boxes(self, dag: dict[str, Any]) -> dict[str, Any]:
+        """Project any Turn-0 VLM 2D boxes ([ymin,xmin,ymax,xmax] in 0..1000) into 3D workspace coords."""
+        for st in dag.get("steps", []):
+            z_plane = float(st.get("height_m", st.get("z_m", st.get("xyz", [0.22, 0.0, 0.0175])[2] if isinstance(st.get("xyz"), list) and len(st["xyz"]) == 3 else 0.0175)))
+            z_plane = float(np.clip(z_plane, 0.010, 0.14))
+            for b_key, xyz_key in (("box_2d", "xyz"), ("goal_box_2d", "goal_xyz")):
+                box = st.get(b_key)
+                if isinstance(box, (list, tuple)) and len(box) == 4:
+                    ymin, xmin, ymax, xmax = [float(v) for v in box]
+                    u, v = (xmin + xmax) * 0.5 * self.w / 1000.0, (ymin + ymax) * 0.5 * self.h / 1000.0
+                    xy = self.top_pixel_to_xy(u, v, z_plane=z_plane)
+                    st[xyz_key] = [round(float(np.clip(xy[0], self.ws_x[0], self.ws_x[1])), 4),
+                                   round(float(np.clip(xy[1], self.ws_y[0], self.ws_y[1])), 4), round(z_plane, 4)]
+        return dag
+
+    def _find_wrist_foreground_centroid(self, wrist_rgb: np.ndarray) -> tuple[float, float, float] | None:
+        """Color-agnostic foreground centroid in wrist camera for arbitrary real-world objects."""
+        lab = cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+        bg = np.median(np.concatenate([lab[:16:2, ::4].reshape(-1, 3), lab[-16::2, ::4].reshape(-1, 3),
+                                       lab[::4, :16:2].reshape(-1, 3), lab[::4, -16::2].reshape(-1, 3)]), axis=0)
+        fg = cv2.morphologyEx((np.sum((lab - bg) ** 2, axis=2) > 484.0).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        best = None
+        for c in cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            area = float(cv2.contourArea(c))
+            bx, by, bw, bh = cv2.boundingRect(c)
+            if area < 220 or area > 42000 or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
+                continue
+            (u, v), _, _ = cv2.minAreaRect(c)
+            score = area - 2.5 * np.hypot(u - self.w * 0.5, v - self.h * 0.52)
+            if best is None or score > best[0]:
+                best = (score, float(u), float(v), area)
+        return None if best is None else (best[1], best[2], best[3])
+
     def _find_wrist_centroid(self, wrist_rgb: np.ndarray, color: str | None) -> tuple[float, float, float] | None:
         t0 = time.perf_counter()
         masks, hsv_raw = self._color_masks(wrist_rgb), cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2HSV)
-        keys = [color] if (color and color in masks) else ["red", "blue", "yellow"]
+        known_color = bool(color and color in masks)
+        if color and not known_color:
+            pick_fg = self._find_wrist_foreground_centroid(wrist_rgb)
+            self.last_cv_wall_s += time.perf_counter() - t0
+            return pick_fg
+        keys = [color] if known_color else ["red", "blue", "yellow"]
         best, fallback, ker = None, None, np.ones((3, 3), np.uint8)
         hi_sat = (hsv_raw[:, :, 1] >= 165).astype(np.uint8) * 255
         for k in keys:
@@ -137,6 +181,10 @@ class Eyes:
                     elif pass_idx == 1 and msat >= 110.0 and area < 16000 and (fallback is None or score > fallback[0]):
                         fallback = (score, float(u), float(v), area)
         pick = best or fallback
+        if pick is None and not known_color:
+            pick_fg = self._find_wrist_foreground_centroid(wrist_rgb)
+            self.last_cv_wall_s += time.perf_counter() - t0
+            return pick_fg
         self.last_cv_wall_s += time.perf_counter() - t0
         return None if pick is None else (pick[1], pick[2], pick[3])
 
@@ -188,8 +236,9 @@ class Eyes:
             p = orig + ((nz + 0.007 - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d
             return np.array([float(np.clip(p[0], 0.115, 0.33)), float(np.clip(p[1], -0.18, 0.18)), nz])
         o1, d1 = ray1; o2, d2 = ray2
+        z_lo, z_hi = (0.018, 0.036) if nz <= 0.025 else (max(0.015, nz - 0.020), min(0.140, nz + 0.040))
         best_z, best_gap = nz + 0.007, 1e9
-        for z_cand in np.linspace(0.018, 0.036, 10):
+        for z_cand in np.linspace(z_lo, z_hi, 10):
             p1 = o1 + ((z_cand - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
             p2 = o2 + ((z_cand - o2[2]) / (d2[2] if abs(d2[2]) > 1e-5 else -1.0)) * d2
             gap = float(np.linalg.norm(p1[:2] - p2[:2]))
@@ -199,7 +248,8 @@ class Eyes:
             p1 = o1 + ((nz + 0.007 - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
             return np.array([float(np.clip(p1[0], 0.115, 0.33)), float(np.clip(p1[1], -0.18, 0.18)), nz])
         p_final = o2 + ((best_z - o2[2]) / (d2[2] if abs(d2[2]) > 1e-5 else -1.0)) * d2
-        return np.array([float(np.clip(p_final[0], 0.115, 0.33)), float(np.clip(p_final[1], -0.18, 0.18)), float(np.clip(best_z - 0.008, 0.0165, 0.021))])
+        z_out = float(np.clip(best_z - 0.008, 0.0165, 0.021)) if nz <= 0.025 else float(np.clip(best_z - 0.008, 0.015, 0.120))
+        return np.array([float(np.clip(p_final[0], 0.115, 0.33)), float(np.clip(p_final[1], -0.18, 0.18)), z_out])
 
     def refresh_step_targets(self, spine: Any, dag: dict[str, Any]) -> None:
         obbs = self.extract_top_obbs(spine.env.observe()["top_rgb"])

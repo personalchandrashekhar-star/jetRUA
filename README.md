@@ -17,11 +17,19 @@
 
 ## Quickstart
 
+### Copy this into your LLM
+
+```text
+Set up https://github.com/personalchandrashekhar-star/jetRUA for me end-to-end: clone the repo, install it into a Python 3.11+ environment (`pip install -e .`, plus `lerobot feetech-servo-sdk` if a USB robot arm is plugged in), configure the active LLM (`jetrua auth`), register the MCP server (`jetrua mcp`) if supported, verify detected cameras and robots (`jetrua info`), and launch the native jetRUA viewer (`jetrua`).
+```
+
+Or from a terminal:
+
 ```bash
 git clone https://github.com/personalchandrashekhar-star/jetRUA.git && cd jetRUA
 pip install -e .
-jetrua info    # check detected robots and active LLM
-jetrua         # open interactive Studio UI
+jetrua info    # check detected robots, cameras, and active LLM
+jetrua         # open native Rerun-style jetRUA Viewer window
 ```
 
 ```python
@@ -89,6 +97,14 @@ Full reproduction commands and per-task tables are in [`BENCHMARK_REPORT.md`](./
 
 - **1-Paste LLM:** `jetrua auth "<KEY_OR_URL>"` supports Anthropic, OpenAI, Gemini, OpenRouter, Ollama (`qwen2.5:3b`, `< 8 GB` VRAM), or Gemini CLI — see [`CONNECT_LLM.md`](./CONNECT_LLM.md).
 - **MCP Agent Server:** `claude mcp add jetrua -- jetrua mcp` (see [`AGENTS.md`](./AGENTS.md)).
+
+### Real Hardware & Camera Setup
+
+Mount your main RGB webcam either overhead (`75°–90°`) or on a front-side tripod (`40°–60°`), run a 60-second 4-point calibration once (`jetrua.calibrate_top_camera`), and `priors.json` self-calibrates residual drift across episodes — full guide in [`docs/HARDWARE_SETUP.md`](./docs/HARDWARE_SETUP.md).
+
+<p align="center">
+  <img src="./docs/assets/ideal_cam_setup_schematic.png" alt="Ideal World Camera Setup — Top-Down & Side Elevation Schematic" width="100%">
+</p>
 
 ## How It Works
 

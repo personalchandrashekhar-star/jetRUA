@@ -8,12 +8,13 @@ import numpy as np
 
 REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-2.5-flash")
 REFLEX_WATCHDOG_MODEL = os.environ.get("REFLEX_WATCHDOG_MODEL", "gemini-2.5-flash")
-VALID_OPS = ("singulate", "pick", "place", "sweep")
+VALID_OPS = ("singulate", "pick", "place", "sweep", "push", "pull", "move", "inspect")
 
 NEON_SYSTEM_PROMPT = (
-    "You are jetRUA Turn-0 SO-101 planner. Do NOT call any tools. Reply ONLY minified JSON "
-    '{"task":str,"steps":[{"op":"singulate|pick|place|sweep","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"yaw":rad,"parallax":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]}. '
-    "Use color/zone name for target (red,blue,yellow,bin,zone_red,zone_blue,zone_sweep). Set parallax=true on pick; stack_cubes place z=0.052,stack_align=true,align_target=blue; sweep xyz=yellow,goal_xyz=green; if gap<0.015 emit singulate first."
+    "You are jetRUA Turn-0 robot planner. Do NOT call any tools. Reply ONLY minified JSON "
+    '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"height_m":m,"parallax":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]}. '
+    "For objects not in obbs, emit box_2d (0-1000) and optional height_m/pitch_deg (-35 for side-grasp). "
+    "For SO-101 cube tasks: use color/zone name (red,blue,yellow,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick, stack_cubes place z=0.052,stack_align=true,align_target=blue, sweep xyz=yellow,goal_xyz=green, if gap<0.015 emit singulate first."
 )
 
 
@@ -116,9 +117,11 @@ class AgyNeonStream:
 
 
 def parse_and_clamp_dag(
-    raw: str | dict[str, Any] | list[Any], task_fallback: str = "so101_pick_place", obbs: list[dict[str, Any]] | str | None = None
+    raw: str | dict[str, Any] | list[Any], task_fallback: str = "so101_pick_place", obbs: list[dict[str, Any]] | str | None = None,
+    workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
 ) -> dict[str, Any]:
     """Recover malformed/truncated JSON, normalize OBB IDs/flags, and clamp into workspace."""
+    ws_lo, ws_hi = workspace_bounds or ((0.14, -0.20, 0.008), (0.34, 0.20, 0.22))
     if isinstance(raw, dict):
         data = copy.deepcopy(raw)
     elif isinstance(raw, list):
@@ -151,7 +154,7 @@ def parse_and_clamp_dag(
             continue
         raw_xyz = (st.get("goal_xyz") if op == "place" and st.get("goal_xyz") else None) or st.get("xyz") or st.get("target_xyz") or [0.22, 0.0, 0.018]
         xyz = np.asarray(raw_xyz, dtype=np.float64)
-        xyz = np.array([0.22, 0.0, 0.018]) if xyz.shape != (3,) else np.clip(xyz, [0.14, -0.20, 0.008], [0.34, 0.20, 0.22])
+        xyz = np.array([0.22, 0.0, 0.018]) if xyz.shape != (3,) else np.clip(xyz, ws_lo, ws_hi)
         clean = {**st, "op": op, "xyz": [round(float(v), 4) for v in xyz]}
         if str(clean.get("target")) in id_map:
             clean["target"] = id_map[str(clean["target"])]
@@ -171,7 +174,7 @@ def parse_and_clamp_dag(
             if gg:
                 clean["goal_xyz"] = gg["xyz"]
         if clean.get("goal_xyz"):
-            g = np.clip(np.asarray(clean["goal_xyz"], dtype=np.float64), [0.14, -0.20, 0.008], [0.34, 0.20, 0.22])
+            g = np.clip(np.asarray(clean["goal_xyz"], dtype=np.float64), ws_lo, ws_hi)
             clean["goal_xyz"] = [round(float(v), 4) for v in g]
         steps_out.append(clean)
     return {"task": task, "steps": steps_out}
@@ -204,38 +207,39 @@ class Brain:
     def compile_dag(
         self, task: str, jpg_bytes: bytes, obb_json: str, oracle_fn: Any = None,
         bridge_plans: dict[str, Any] | None = None, episode_key: str | None = None, stream: AgyNeonStream | None = None,
+        workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
     ) -> tuple[dict[str, Any], float, int]:
         """Single blocking Turn-0 inference call (Gemini Ultra stream-json -> REST -> oracle)."""
         t0 = time.perf_counter()
         if bridge_plans and episode_key and episode_key in bridge_plans:
             entry = bridge_plans[episode_key]
             tok = int(entry.get("tokens", 680)); self.tokens_spent += tok
-            return parse_and_clamp_dag(entry.get("dag", entry), task, obb_json), time.perf_counter() - t0, tok
+            return parse_and_clamp_dag(entry.get("dag", entry), task, obb_json, workspace_bounds=workspace_bounds), time.perf_counter() - t0, tok
         if os.environ.get("REFLEX_VLM_MODE", "") != "mock":
             try:
                 from jetrua.llm import call_configured_llm
                 r = call_configured_llm(NEON_SYSTEM_PROMPT, f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}", jpg_bytes)
                 if r is not None:
                     self.tokens_spent += r[1]; self.last_usage = {**r[2], "fresh_tokens": r[1], "cached_tokens": 0, "raw": r[0]}
-                    return parse_and_clamp_dag(r[0], task, obb_json), time.perf_counter() - t0, r[1]
+                    return parse_and_clamp_dag(r[0], task, obb_json, workspace_bounds=workspace_bounds), time.perf_counter() - t0, r[1]
             except Exception as exc:
                 self.last_usage = {"error": str(exc), "source": "llm-error"}
         if stream is not None and os.environ.get("REFLEX_VLM_MODE", "") != "mock":
             raw_txt, u, dt = stream.ask_dag(task, self.priors["active"]["cam_xy_residual_m"], obb_json)
             tok = int(u.get("fresh_tokens", 0)); self.tokens_spent += tok
             self.last_usage = {**u, "model": stream.model, "raw": raw_txt, "source": "gemini-ultra"}
-            return parse_and_clamp_dag(raw_txt, task, obb_json), dt, tok
+            return parse_and_clamp_dag(raw_txt, task, obb_json, workspace_bounds=workspace_bounds), dt, tok
         api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         if api_key and os.environ.get("REFLEX_VLM_MODE", "") != "mock":
-            body = json.dumps({"system_instruction": {"parts": [{"text": NEON_SYSTEM_PROMPT}]}, "contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpg_bytes).decode()}}, {"text": f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}"}]}], "generationConfig": {"temperature": 0.0, "maxOutputTokens": 240, "responseMimeType": "application/json"}}).encode()
+            body = json.dumps({"system_instruction": {"parts": [{"text": NEON_SYSTEM_PROMPT}]}, "contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpg_bytes).decode()}}, {"text": f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}"}]}], "generationConfig": {"temperature": 0.0, "maxOutputTokens": 260, "responseMimeType": "application/json"}}).encode()
             with urllib.request.urlopen(urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={api_key}", data=body, headers={"Content-Type": "application/json"}), timeout=8.0) as r:
                 res = json.loads(r.read().decode())
             txt = res["candidates"][0]["content"]["parts"][0]["text"]
             tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 720) or 720); self.tokens_spent += tok
             self.last_usage = {"fresh_tokens": tok, "cached_tokens": 0, "model": self.model, "raw": txt, "source": "gemini-api"}
-            return parse_and_clamp_dag(txt, task, obb_json), time.perf_counter() - t0, tok
+            return parse_and_clamp_dag(txt, task, obb_json, workspace_bounds=workspace_bounds), time.perf_counter() - t0, tok
         if oracle_fn is not None:
-            dag = parse_and_clamp_dag(oracle_fn(task, obb_json, self.priors.get("active")), task, obb_json)
+            dag = parse_and_clamp_dag(oracle_fn(task, obb_json, self.priors.get("active")), task, obb_json, workspace_bounds=workspace_bounds)
             self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "mock-turn0", "raw": json.dumps(dag), "source": "mock"}
             return dag, time.perf_counter() - t0, 0
         return {"task": task, "steps": []}, time.perf_counter() - t0, 0

@@ -24,8 +24,13 @@ SO101_CFG = EmbodimentConfig(
 class Spine:
     """50Hz trajectory & continuous-stall execution spine with 12ms d_sandbox preflight."""
 
-    def __init__(self, env: Any, cfg: EmbodimentConfig = SO101_CFG) -> None:
+    def __init__(
+        self, env: Any, cfg: EmbodimentConfig = SO101_CFG,
+        z_floor_m: float = 0.005, max_speed_mps: float | None = None,
+        keepout_boxes: list[tuple[list[float], list[float]]] | None = None,
+    ) -> None:
         self.env, self.cfg, self.m, self.d_real = env, cfg, env.model, env.data
+        self.z_floor_m, self.max_speed_mps, self.keepout_boxes = float(z_floor_m), max_speed_mps, list(keepout_boxes or [])
         self.d_sandbox = mujoco.MjData(self.m)
         all_j = list(cfg.arm_joints) + [cfg.gripper_joint]
         act_names = list(cfg.arm_joints) + ["gripper"]
@@ -131,7 +136,13 @@ class Spine:
 
     def _preflight_12ms(self, q_target: np.ndarray, jaw_ctrl: float) -> bool:
         self._sync_sandbox(np.append(q_target, jaw_ctrl))
-        return float(self.d_sandbox.site_xpos[self.site_id, 2]) >= 0.005
+        p = self.d_sandbox.site_xpos[self.site_id]
+        if float(p[2]) < self.z_floor_m:
+            return False
+        for lo, hi in self.keepout_boxes:
+            if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
+                return False
+        return True
 
     def dryrun_waypoints(self, q_waypoints: list[np.ndarray], substeps: int = 8) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -149,6 +160,8 @@ class Spine:
 
     def move_to_joints(self, q_arm: np.ndarray, jaw_val: float, speed: float | None = None) -> None:
         spd = self.cruise_speed if speed is None else speed
+        if self.max_speed_mps is not None:
+            spd = min(spd, self.max_speed_mps)
         q0, jaw_ctrl = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_to_ctrl(jaw_val)
         if not self._preflight_12ms(q_arm, jaw_ctrl):
             return
@@ -159,8 +172,8 @@ class Spine:
         for _ in range(4):
             self.env.step_ctrl(np.append(q_arm, jaw_ctrl))
 
-    def move_tcp(self, xyz: np.ndarray, yaw: float = 0.0, jaw_val: float | None = None, speed: float | None = None, wrap_mod90: bool = True) -> float:
-        q_arm, err = self.solve_ik(xyz, yaw, wrap_mod90=wrap_mod90)
+    def move_tcp(self, xyz: np.ndarray, yaw: float = 0.0, jaw_val: float | None = None, speed: float | None = None, wrap_mod90: bool = True, pitch: float | None = None) -> float:
+        q_arm, err = self.solve_ik(xyz, yaw, pitch=pitch, wrap_mod90=wrap_mod90)
         self.move_to_joints(q_arm, self.jaw_value() if jaw_val is None else jaw_val, speed=speed)
         return err
 
@@ -187,34 +200,43 @@ class Spine:
         return None
 
     def pick(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, target_hint: str | None = None,
-             parallax: bool = True, parallax_mode: str = "two_stop", max_jump: float | None = None) -> tuple[bool, np.ndarray]:
+             parallax: bool = True, parallax_mode: str = "two_stop", max_jump: float | None = None,
+             pitch: float | None = None, wrap_mod90: bool = True) -> tuple[bool, np.ndarray]:
         xyz = np.asarray(xyz, dtype=np.float64).copy(); raw_xy = xyz[:2].copy()
-        self.move_tcp(np.array([max(0.115, xyz[0]), xyz[1], max(xyz[2] + 0.10, 0.135)]), yaw, jaw_val=self.cfg.jaw_max)
+        self.move_tcp(np.array([max(0.115, xyz[0]), xyz[1], max(xyz[2] + 0.10, 0.135)]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=wrap_mod90)
         if eyes is not None and parallax:
             cand = eyes.refine_hover_xyz_parallax(self, target_hint, xyz, mode=parallax_mode)
             if max_jump is None or float(np.linalg.norm(cand[:2] - xyz[:2])) < max_jump: xyz = cand
-            self.move_tcp(np.array([max(0.115, xyz[0]), xyz[1], max(xyz[2] + 0.065, 0.09)]), yaw, jaw_val=self.cfg.jaw_max)
-        z_grasp = float(np.clip(xyz[2], 0.016, 0.09))
+            self.move_tcp(np.array([max(0.115, xyz[0]), xyz[1], max(xyz[2] + 0.065, 0.09)]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=wrap_mod90)
+        z_grasp = float(np.clip(xyz[2], 0.016, 0.12))
         def _descend_grasp(p_xyz: np.ndarray, dz_hi: float) -> tuple[bool, float]:
-            y_use = (np.pi / 2 if (p_xyz[0] < 0.165 and abs(yaw) > 0.6) else (0.0 if p_xyz[0] < 0.165 else yaw))
-            wrap = p_xyz[0] >= 0.165 or y_use == 0.0
-            q_pre, _ = self.solve_ik(p_xyz, y_use, wrap_mod90=wrap)
+            y_use = (np.pi / 2 if (p_xyz[0] < 0.165 and abs(yaw) > 0.6) else (0.0 if p_xyz[0] < 0.165 else yaw)) if wrap_mod90 else yaw
+            wrap = wrap_mod90 and (p_xyz[0] >= 0.165 or y_use == 0.0)
+            q_pre, _ = self.solve_ik(p_xyz, y_use, pitch=pitch, wrap_mod90=wrap)
             g_xy = p_xyz[:2] - self.cfg.open_jaw_offset_m * self.fk_tcp(np.append(q_pre, self.jaw_lo))[1][:2, self.cfg.jaw_axis]
             g_xy[0] = max(0.115, float(g_xy[0]))
             if dz_hi == 0.065:
-                dr = self.dryrun_waypoints([self.solve_ik(np.array([g_xy[0], g_xy[1], z_grasp + d]), y_use, q_seed=q_pre, wrap_mod90=wrap)[0] for d in (0.065, 0.0)], substeps=6)
+                dr = self.dryrun_waypoints([self.solve_ik(np.array([g_xy[0], g_xy[1], z_grasp + d]), y_use, pitch=pitch, q_seed=q_pre, wrap_mod90=wrap)[0] for d in (0.065, 0.0)], substeps=6)
                 if not dr["safe"]: dz_hi = 0.090; self.grasp_history.append({"dryrun_unsafe": True, **dr})
             for dz, sp in ((dz_hi, None), (0.030, 0.11), (0.0, 0.08)):
-                self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp, wrap_mod90=wrap)
+                self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp, wrap_mod90=wrap, pitch=pitch)
             _, stalled = self.grasp_until_stall()
-            self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14, wrap_mod90=wrap)
-            return self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta), stalled
+            if self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta):
+                self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14, wrap_mod90=wrap, pitch=pitch)
+                return self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta), stalled
+            # Missed grasp: open jaw in place and hover just 5.5 cm directly above target for fast in-place retry
+            self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.055]), y_use, jaw_val=self.cfg.jaw_max, speed=0.14, wrap_mod90=wrap, pitch=pitch)
+            return False, stalled
         held, stalled = _descend_grasp(np.array([xyz[0], xyz[1], z_grasp]), 0.065)
         if not held and eyes is not None:
-            fix_xyz = self._wrist_scan(((max(0.115, xyz[0]), float(np.clip(xyz[1] + 0.035, -0.14, 0.14)), 0.120), (0.19, 0.05, 0.110)), eyes, target_hint, self.cfg.jaw_max, z_grasp + 0.010)
+            local_pts = (
+                (max(0.115, float(xyz[0])), float(np.clip(xyz[1], -0.16, 0.16)), max(z_grasp + 0.065, 0.095)),
+                (max(0.115, float(xyz[0])), float(np.clip(xyz[1] + 0.032, -0.14, 0.14)), max(z_grasp + 0.085, 0.115)),
+            )
+            fix_xyz = self._wrist_scan(local_pts, eyes, target_hint, self.cfg.jaw_max, z_grasp + 0.010)
             if fix_xyz is not None and (max_jump is None or float(np.linalg.norm(fix_xyz[:2] - xyz[:2])) < max_jump):
                 xyz = np.array([fix_xyz[0], fix_xyz[1], z_grasp])
-            held, stalled = _descend_grasp(xyz, 0.060)
+            held, stalled = _descend_grasp(xyz, 0.055)
         fk_pos, _ = self.fk_tcp(self.d_real.qpos[self.qadr])
         self.grasp_history.append({"held": bool(held), "stalled": float(stalled), "raw_xy": raw_xy.tolist(), "fk_xy": [float(xyz[0]), float(xyz[1])], "tcp_z": float(fk_pos[2])})
         return bool(held), xyz
@@ -300,15 +322,42 @@ class Spine:
                 self.sweep(np.array(yc["xyz"]), np.array(zg["xyz"]), eyes=eyes, target_hint=color, shift_goal=True); return 0
         return 0
 
-    def execute_dag(self, dag: dict[str, Any], eyes: Any = None, priors: dict[str, Any] | None = None) -> dict[str, Any]:
+    def push(self, start_xyz: np.ndarray, goal_xyz: np.ndarray, yaw: float = 0.0) -> None:
+        s, g = np.asarray(start_xyz, dtype=np.float64), np.asarray(goal_xyz, dtype=np.float64)
+        u = g[:2] - s[:2]; u = u / max(float(np.linalg.norm(u)), 1e-4)
+        p0, p1 = s[:2] - 0.04 * u, g[:2]
+        z_push = float(np.clip(s[2], max(self.z_floor_m + 0.012, 0.019), 0.12))
+        self.move_tcp(np.array([p0[0], p0[1], z_push + 0.065]), yaw, jaw_val=self.cfg.jaw_min)
+        self.move_tcp(np.array([p0[0], p0[1], z_push]), yaw, jaw_val=self.cfg.jaw_min, speed=0.09)
+        for k in range(1, max(4, int(np.linalg.norm(p1 - p0) / 0.015)) + 1):
+            xy = p0 + (p1 - p0) * (k / max(4, int(np.linalg.norm(p1 - p0) / 0.015)))
+            self.move_tcp(np.array([xy[0], xy[1], z_push]), yaw, jaw_val=self.cfg.jaw_min, speed=0.07)
+        self.move_tcp(np.array([p1[0], p1[1], z_push + 0.07]), yaw, jaw_val=self.cfg.jaw_min)
+
+    def pull(self, start_xyz: np.ndarray, goal_xyz: np.ndarray, yaw: float = 0.0, pitch: float | None = None) -> bool:
+        s, g = np.asarray(start_xyz, dtype=np.float64), np.asarray(goal_xyz, dtype=np.float64)
+        z_pull = float(np.clip(s[2], max(self.z_floor_m + 0.012, 0.019), 0.12))
+        self.move_tcp(np.array([s[0], s[1], z_pull + 0.065]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=False)
+        self.move_tcp(np.array([s[0], s[1], z_pull]), yaw, jaw_val=self.cfg.jaw_max, speed=0.08, pitch=pitch, wrap_mod90=False)
+        held, _ = self.grasp_until_stall()
+        n_wp = max(4, int(np.linalg.norm(g[:2] - s[:2]) / 0.015))
+        for k in range(1, n_wp + 1):
+            xy = s[:2] + (g[:2] - s[:2]) * (k / n_wp)
+            self.move_tcp(np.array([xy[0], xy[1], z_pull]), yaw, jaw_val=self.cfg.jaw_min, speed=0.07, pitch=pitch, wrap_mod90=False)
+        self.move_tcp(np.array([g[0], g[1], z_pull + 0.07]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=False)
+        return held
+
+    def execute_dag(self, dag: dict[str, Any], eyes: Any = None, priors: dict[str, Any] | None = None, replan_fn: Any = None) -> dict[str, Any]:
         p = priors or {}; self.cruise_speed, p_mode = float(p.get("cruise_speed_mps", 0.15)), str(p.get("parallax_mode", "two_stop"))
         self.grasp_history.clear(); ep_cam_delta, misses, goals, sweeps, last_pick = np.zeros(2), 0, [], [], (None, True)
         for st in dag.get("steps", []):
             op, raw_xyz = st.get("op"), np.asarray(st.get("xyz", [0.22, 0.0, 0.018]), dtype=np.float64); xyz = raw_xyz.copy()
             if not st.get("world_frame", False) and not (op == "pick" and st.get("parallax", True)): xyz[:2] += ep_cam_delta
             yaw, tgt = float(st.get("yaw", 0.0)), st.get("target")
+            pitch = None if st.get("pitch_deg") is None else float(np.deg2rad(float(st["pitch_deg"])))
+            wrap90 = bool(st.get("wrap_mod90", pitch is None and str(tgt or "") in ("red", "blue", "yellow", "")))
             if op == "pick":
-                held, ref_xyz = self.pick(xyz, yaw, eyes=eyes, target_hint=tgt, parallax=bool(st.get("parallax", True)), parallax_mode=p_mode)
+                held, ref_xyz = self.pick(xyz, yaw, eyes=eyes, target_hint=tgt, parallax=bool(st.get("parallax", True)), parallax_mode=p_mode, pitch=pitch, wrap_mod90=wrap90)
                 last_pick = (tgt, held)
                 if held and float(np.linalg.norm(ref_xyz[:2] - raw_xyz[:2])) < 0.085: ep_cam_delta = ref_xyz[:2] - raw_xyz[:2]
                 elif not held: misses += 1
@@ -322,5 +371,19 @@ class Spine:
             elif op == "singulate":
                 self.singulate(xyz, np.asarray(st.get("dir_xy") or [0.0, 1.0], dtype=np.float64), eyes=eyes, target_hint=tgt)
                 if eyes is not None and st.get("refresh", True): eyes.refresh_step_targets(self, dag)
+            elif op == "push":
+                goal = np.asarray(st.get("goal_xyz") or [xyz[0] + float((st.get("dir_xy") or [0.06, 0.0])[0]), xyz[1] + float((st.get("dir_xy") or [0.06, 0.0])[1]), xyz[2]], dtype=np.float64)
+                self.push(xyz, goal, yaw=yaw)
+            elif op == "pull":
+                goal = np.asarray(st.get("goal_xyz") or [xyz[0] + float((st.get("dir_xy") or [-0.06, 0.0])[0]), xyz[1] + float((st.get("dir_xy") or [-0.06, 0.0])[1]), xyz[2]], dtype=np.float64)
+                if not self.pull(xyz, goal, yaw=yaw, pitch=pitch): misses += 1
+            elif op == "move":
+                self.move_tcp(xyz, yaw, jaw_val=st.get("jaw_val"), pitch=pitch, wrap_mod90=wrap90)
+            elif op == "inspect":
+                self.move_tcp(np.array([xyz[0], xyz[1], max(xyz[2] + 0.08, 0.13)]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=False)
         if eyes is not None and (goals or sweeps): misses += self._verify_recover(goals, sweeps, eyes, ep_cam_delta, p_mode)
+        if misses > 0 and callable(replan_fn):
+            new_dag = replan_fn(self.env.observe(), misses)
+            if isinstance(new_dag, dict) and new_dag.get("steps"):
+                return self.execute_dag(new_dag, eyes=eyes, priors=priors, replan_fn=None)
         return {"misses": misses, "grasp_history": list(self.grasp_history), "ep_cam_delta": ep_cam_delta.tolist()}

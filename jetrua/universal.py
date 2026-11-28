@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import gc
+import json
 import re
 import sys
 import time
@@ -589,9 +590,52 @@ def from_robot(target: str | Path = "bimanual_yam", tcp_site: str | None = None,
     return Harness.from_robot(target, tcp_site=tcp_site, wrist_cam=wrist_cam, top_cam=top_cam)
 
 
-def from_lerobot(robot: Any, use_degrees: bool = True) -> LeRobotAdapter:
-    """Wrap any Hugging Face LeRobot `Robot` (`get_observation`, `send_action`)."""
-    return LeRobotAdapter(robot, use_degrees=use_degrees)
+def calibrate_top_camera(
+    points_3d: Any, pixels_uv: Any, width: int, height: int,
+    fovy: float = 58.0, wrist_fovy: float = 60.0, save_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Solve real-world 6-DoF top camera pose (`top_pos`, `top_quat`) from >=4 touched 3D-2D correspondences."""
+    pts3 = np.asarray(points_3d, dtype=np.float64).reshape(-1, 3)
+    pts2 = np.asarray(pixels_uv, dtype=np.float64).reshape(-1, 2)
+    if len(pts3) < 4 or len(pts3) != len(pts2):
+        raise ValueError("calibrate_top_camera requires >= 4 matched 3D-2D points")
+    fy = (height / 2.0) / np.tan(np.deg2rad(float(fovy)) / 2.0)
+    K = np.array([[fy, 0.0, width / 2.0], [0.0, fy, height / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    ok, rvec, tvec = cv2.solvePnP(pts3, pts2, K, None, flags=cv2.SOLVEPNP_SQPNP)
+    if not ok:
+        raise RuntimeError("cv2.solvePnP failed to converge on calibration points")
+    rvec, tvec = cv2.solvePnPRefineLM(pts3, pts2, K, None, rvec, tvec)
+    R_cv, _ = cv2.Rodrigues(rvec)
+    # Convert OpenCV camera frame (+X right, +Y down, +Z forward) to MuJoCo camera frame (+X right, +Y up, -Z forward)
+    C_cv_to_mj = np.diag([1.0, -1.0, -1.0])
+    R_cam_to_world = R_cv.T @ C_cv_to_mj
+    top_pos = (-R_cv.T @ tvec).reshape(3)
+    q_mj = np.zeros(4, dtype=np.float64)
+    mujoco.mju_mat2Quat(q_mj, R_cam_to_world.reshape(9))
+    calib = {
+        "width": int(width), "height": int(height),
+        "top_pos": [round(float(v), 5) for v in top_pos],
+        "top_quat": [round(float(v), 6) for v in q_mj],
+        "top_fovy": float(fovy), "wrist_fovy": float(wrist_fovy),
+    }
+    if save_path is not None:
+        p = Path(save_path); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(calib, indent=2) + "\n")
+    return calib
+
+
+def load_camera_calibration(path: str | Path) -> dict[str, Any]:
+    raw = json.loads(Path(path).read_text())
+    return {
+        **raw,
+        "top_pos": np.asarray(raw["top_pos"], dtype=np.float64),
+        "top_quat": np.asarray(raw["top_quat"], dtype=np.float64),
+    }
+
+
+def from_lerobot(robot: Any, use_degrees: bool = True, **kw: Any) -> LeRobotAdapter:
+    """Wrap any Hugging Face LeRobot `Robot` (`get_observation`, `send_action`) with optional real camera calib & safety."""
+    return LeRobotAdapter(robot, use_degrees=use_degrees, **kw)
 
 
 class _LeRobotEnvBridge:
@@ -602,7 +646,14 @@ class _LeRobotEnvBridge:
         self.model, self.data, self.cam_pos0, self.cam_quat0, self.dispatched = sim.model, sim.data, sim.cam_pos0, sim.cam_quat0, 0
 
     def step_ctrl(self, q_rad: np.ndarray) -> None:
-        vals = np.rad2deg(np.asarray(q_rad, dtype=np.float64)[: len(JOINTS)]) if self.adapter.use_degrees else np.asarray(q_rad, dtype=np.float64)[: len(JOINTS)]
+        q_arr = np.asarray(q_rad, dtype=np.float64)[: len(self.adapter._jnt_keys)]
+        if self.adapter.dry_run:
+            self.data.qpos[self.adapter._spine.qadr[: len(q_arr)]] = q_arr
+            self.data.ctrl[self.adapter._spine.act_ids[: len(q_arr)]] = q_arr
+            mujoco.mj_forward(self.model, self.data)
+            self.dispatched += 1
+            return
+        vals = np.rad2deg(q_arr) if self.adapter.use_degrees else q_arr
         self.adapter.send_action({k: round(float(v), 4) for k, v in zip(self.adapter._jnt_keys, vals)})
         self.dispatched += 1
         self.adapter._sync_from_obs(self.adapter.observe())
@@ -613,18 +664,29 @@ class _LeRobotEnvBridge:
 
 
 class LeRobotAdapter:
-    """Closed-loop LeRobot adapter: observe() -> Eyes -> Brain -> Spine 5-DoF IK + gripper -> send_action()."""
+    """Closed-loop LeRobot adapter: observe() -> Eyes -> Brain -> Spine IK + gripper -> send_action()."""
 
-    def __init__(self, robot: Any, use_degrees: bool = True) -> None:
-        self.robot, self.use_degrees = robot, use_degrees
+    def __init__(
+        self, robot: Any, use_degrees: bool = True,
+        cameras: dict[str, Any] | None = None, calib_path: str | Path | None = None,
+        embodiment: Any | None = None,
+        workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
+        max_speed_mps: float | None = None, z_floor_m: float = 0.005,
+        keepout_boxes: list[tuple[list[float], list[float]]] | None = None,
+        dry_run: bool = False, allow_replan: bool = False,
+    ) -> None:
+        self.robot, self.use_degrees, self.dry_run, self.allow_replan = robot, use_degrees, dry_run, allow_replan
+        self.workspace_bounds = workspace_bounds
+        self._custom_cams = load_camera_calibration(calib_path) if (calib_path and Path(calib_path).exists()) else cameras
         self._sim_env = SO101BenchEnv("so101_pick_place", width=320, height=240)
         for cn in ("cube_red", "cube_blue", "cube_yellow"):
             self._sim_env._hide_body(cn, free=True)
         mujoco.mj_forward(self._sim_env.model, self._sim_env.data)
-        self._spine = Spine(self._sim_env)
+        self._spine = Spine(self._sim_env, **({"cfg": embodiment} if embodiment is not None else {}), z_floor_m=z_floor_m, max_speed_mps=max_speed_mps, keepout_boxes=keepout_boxes)
         self._bridge = _LeRobotEnvBridge(self)
         self._spine.env = self._bridge
-        self._jnt_keys, self._cam_shape = [f"{j}.pos" for j in JOINTS], (240, 320, 3)
+        jnames = list(self._spine.cfg.arm_joints) + [self._spine.cfg.gripper_joint]
+        self._jnt_keys, self._cam_shape = [f"{j}.pos" for j in jnames], (240, 320, 3)
 
     def close(self) -> None:
         if getattr(self, "_sim_env", None) is not None:
@@ -660,18 +722,31 @@ class LeRobotAdapter:
         obs = self.observe()
         self._jnt_keys = self._resolve_jnt_keys(obs)
         _, top, wrist = self._sync_from_obs(obs)
-        cams = {**self._sim_env.nominal_cameras(), "width": int(top.shape[1]), "height": int(top.shape[0])}
+        base_cams = self._custom_cams if self._custom_cams is not None else self._sim_env.nominal_cameras()
+        cams = {**base_cams, "width": int(top.shape[1]), "height": int(top.shape[0])}
         br = brain or Brain(priors_path=ROOT / "artifacts" / "lerobot_priors.json")
-        eyes = Eyes(cams, priors=br.priors["active"])
+        ws_xy = ((self.workspace_bounds[0][0], self.workspace_bounds[1][0]), (self.workspace_bounds[0][1], self.workspace_bounds[1][1])) if self.workspace_bounds else ((0.08, 0.36), (-0.22, 0.22))
+        eyes = Eyes(cams, priors=br.priors["active"], workspace_bounds=ws_xy)
         obbs = eyes.extract_top_obbs(top) if bool(np.any(top > 0)) else []
         jpg, oj = eyes.build_turn0_packet(top, wrist, obbs)
         low = instruction.lower()
         task_key = instruction if instruction in TASKS else ("so101_stack_cubes" if "stack" in low else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place")
-        dag, _, tok = br.compile_dag(task_key, jpg, oj, oracle_fn=mock_neon_plan)
+        prompt_task = instruction if (instruction not in TASKS and not any(k in low for k in ("cube", "bin", "sort", "stack", "sweep"))) else task_key
+        dag, _, tok = br.compile_dag(prompt_task, jpg, oj, oracle_fn=(lambda _t, o, p: mock_neon_plan(task_key, o, p)), workspace_bounds=self.workspace_bounds)
+        eyes.resolve_step_boxes(dag)
         if not dag.get("steps"):
             dag = mock_neon_plan(task_key, oj, br.priors["active"])
+        replan_cb = None
+        if self.allow_replan:
+            def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
+                t_now, w_now = obs_now["top_rgb"], obs_now["wrist_rgb"]
+                o_now = eyes.extract_top_obbs(t_now) if bool(np.any(t_now > 0)) else []
+                j_now, oj_now = eyes.build_turn0_packet(t_now, w_now, o_now)
+                d2, _, _ = br.compile_dag(f"{prompt_task} (retry after miss)", j_now, oj_now, oracle_fn=(lambda _t, o, p: mock_neon_plan(task_key, o, p)), workspace_bounds=self.workspace_bounds)
+                return eyes.resolve_step_boxes(d2)
+            replan_cb = _replan
         if dag.get("steps"):
-            res = self._spine.execute_dag(dag, eyes=(eyes if obbs else None), priors=br.priors["active"])
+            res = self._spine.execute_dag(dag, eyes=(eyes if (obbs or any("box_2d" in s for s in dag["steps"])) else None), priors=br.priors["active"], replan_fn=replan_cb)
         else:
             self._spine.move_tcp(np.array([0.22, 0.04, 0.08]), 0.0, jaw_val=self._spine.cfg.jaw_max, speed=0.45)
             self._spine.move_tcp(np.array([0.22, -0.04, 0.05]), 0.0, jaw_val=self._spine.cfg.jaw_min, speed=0.45)
@@ -682,7 +757,13 @@ class LeRobotAdapter:
             br.update_priors_sync(ok, res, obbs)
             details = f"actions_dispatched={dispatched} verified={ok}"
         else:
-            ok, details = False, f"actions_dispatched_unverified_hw steps={dispatched}"
+            gh = res.get("grasp_history", [])
+            hw_held = any(bool(g.get("held")) for g in gh)
+            if hw_held and not self.dry_run:
+                br.update_priors_sync(True, res, obbs)
+            ok = bool(hw_held) if gh else bool(self.dry_run and dispatched > 0)
+            tag = "actions_dispatched_hw_held" if hw_held else "actions_dispatched_unverified_hw"
+            details = f"{tag} steps={dispatched} dry_run={self.dry_run}"
         return RunResult(ok, round(time.perf_counter() - t0, 3), 1, tok, "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
 
 
@@ -775,8 +856,8 @@ class Harness:
         return cls(info, name=info["kind"])
 
     @classmethod
-    def from_lerobot(cls, robot: Any, use_degrees: bool = True) -> Harness:
-        return cls(from_lerobot(robot, use_degrees=use_degrees), name="lerobot")
+    def from_lerobot(cls, robot: Any, use_degrees: bool = True, **kw: Any) -> Harness:
+        return cls(from_lerobot(robot, use_degrees=use_degrees, **kw), name="lerobot")
 
     def close(self) -> None:
         if isinstance(self.backend, dict) and (env := self.backend.get("env")) is not None and hasattr(env, "close"):
