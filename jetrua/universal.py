@@ -731,18 +731,17 @@ class LeRobotAdapter:
         jpg, oj = eyes.build_turn0_packet(top, wrist, obbs)
         low = instruction.lower()
         task_key = instruction if instruction in TASKS else ("so101_stack_cubes" if "stack" in low else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place")
-        prompt_task = instruction if (instruction not in TASKS and not any(k in low for k in ("cube", "bin", "sort", "stack", "sweep"))) else task_key
-        dag, _, tok = br.compile_dag(prompt_task, jpg, oj, oracle_fn=(lambda _t, o, p: mock_neon_plan(task_key, o, p)), workspace_bounds=self.workspace_bounds)
+        dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
         eyes.resolve_step_boxes(dag)
         if not dag.get("steps"):
-            dag = mock_neon_plan(task_key, oj, br.priors["active"])
+            dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
         replan_cb = None
         if self.allow_replan:
             def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
                 t_now, w_now = obs_now["top_rgb"], obs_now["wrist_rgb"]
                 o_now = eyes.extract_top_obbs(t_now) if bool(np.any(t_now > 0)) else []
                 j_now, oj_now = eyes.build_turn0_packet(t_now, w_now, o_now)
-                d2, _, _ = br.compile_dag(f"{prompt_task} (retry after miss)", j_now, oj_now, oracle_fn=(lambda _t, o, p: mock_neon_plan(task_key, o, p)), workspace_bounds=self.workspace_bounds)
+                d2, _, _ = br.compile_dag(f"{instruction} (retry after miss)", j_now, oj_now, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
                 return eyes.resolve_step_boxes(d2)
             replan_cb = _replan
         if dag.get("steps"):
@@ -882,15 +881,16 @@ class Harness:
             ok, sim_s, details = env.run_closed_loop(seed=seed)
             return RunResult(ok, sim_s, 1, 0, "rebot", env.task, [0.0, 0.0], details)
         if isinstance(env, SO101BenchEnv):
-            task = instruction if instruction in TASKS else "so101_pick_place"
+            low = instruction.lower()
+            task = instruction if instruction in TASKS else ("so101_stack_cubes" if "stack" in low else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place")
             env.task = task
             obs = env.reset(seed=seed)
             eyes = Eyes(env.nominal_cameras(), priors=self.brain.priors["active"])
             obbs = eyes.extract_top_obbs(obs["top_rgb"])
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
-            dag, _, tok = self.brain.compile_dag(task, jpg, oj, oracle_fn=mock_neon_plan)
+            dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
             if not dag.get("steps"):
-                dag = mock_neon_plan(task, oj, self.brain.priors["active"])
+                dag = mock_neon_plan(instruction, oj, self.brain.priors["active"])
             res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"])
             ok, msg = env.check_success()
             self.brain.update_priors_sync(ok, res, obbs)

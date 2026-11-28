@@ -128,3 +128,26 @@ def test_lerobot_dry_run_sends_zero_hw_actions() -> None:
         assert "dry_run=True" in res.details
     finally:
         h.close()
+
+
+def test_red_vs_blue_color_disambiguation_and_hd_scaling() -> None:
+    from jetrua.mock_oracle import mock_neon_plan
+
+    env = SO101BenchEnv("so101_stack_cubes", width=640, height=360)
+    try:
+        obs = env.reset(seed=0)
+        eyes = Eyes(env.nominal_cameras())
+        obbs = eyes.extract_top_obbs(obs["top_rgb"])
+        cube_colors = {o["color"] for o in obbs if o["kind"] == "cube"}
+        assert "red" in cube_colors and "blue" in cube_colors
+
+        _, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
+        d_blue_on_red = mock_neon_plan("stack the blue cube onto the red cube", oj)
+        assert d_blue_on_red["steps"][0]["target"] == "blue"
+        assert d_blue_on_red["steps"][1]["align_target"] == "red"
+
+        d_red_on_blue = mock_neon_plan("stack the red cube onto the blue cube", oj)
+        assert d_red_on_blue["steps"][0]["target"] == "red"
+        assert d_red_on_blue["steps"][1]["align_target"] == "blue"
+    finally:
+        env.close()

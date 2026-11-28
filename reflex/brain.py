@@ -13,8 +13,9 @@ VALID_OPS = ("singulate", "pick", "place", "sweep", "push", "pull", "move", "ins
 NEON_SYSTEM_PROMPT = (
     "You are jetRUA Turn-0 robot planner. Do NOT call any tools. Reply ONLY minified JSON "
     '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"height_m":m,"parallax":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]}. '
+    "Match exact object colors requested in task (never swap red and blue!). "
     "For objects not in obbs, emit box_2d (0-1000) and optional height_m/pitch_deg (-35 for side-grasp). "
-    "For SO-101 cube tasks: use color/zone name (red,blue,yellow,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick, stack_cubes place z=0.052,stack_align=true,align_target=blue, sweep xyz=yellow,goal_xyz=green, if gap<0.015 emit singulate first."
+    "For cube tasks: use exact color/zone name (red,blue,yellow,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick; when stacking A onto B, pick A then place with target=B,z=0.052,stack_align=true,align_target=B; sweep xyz=yellow,goal_xyz=green; if gap<0.015 emit singulate first."
 )
 
 

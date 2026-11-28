@@ -58,25 +58,27 @@ class Eyes:
 
     def extract_top_obbs(self, top_rgb: np.ndarray) -> list[dict[str, Any]]:
         t0 = time.perf_counter()
+        s_area = max(0.5, (top_rgb.shape[0] * top_rgb.shape[1]) / (240.0 * 320.0))
+        a_min, a_cube = 180.0 * s_area, 1850.0 * s_area
         masks, hsv_raw = self._color_masks(top_rgb), cv2.cvtColor(top_rgb, cv2.COLOR_RGB2HSV)
         obbs, idx = [], 1
         for color, mask in masks.items():
             for cnt in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
                 area = float(cv2.contourArea(cnt))
-                if area < 180:
+                if area < a_min:
                     continue
                 rect = cv2.minAreaRect(cnt); xy = self.top_pixel_to_xy(*rect[0], z_plane=0.0175)
                 if not (0.08 <= xy[0] <= 0.36 and -0.22 <= xy[1] <= 0.22):
                     continue
                 c_mask = np.zeros(mask.shape, dtype=np.uint8); cv2.drawContours(c_mask, [cnt], -1, 255, -1)
                 p80_sat = float(np.percentile(hsv_raw[:, :, 1][c_mask > 0], 80))
-                if color in ("red", "blue") and area >= 1850:
+                if color in ("red", "blue") and area >= a_cube:
                     hi_sub = cv2.morphologyEx(c_mask & (hsv_raw[:, :, 1] >= 180).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
                     for sc in cv2.findContours(hi_sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
                         sa = float(cv2.contourArea(sc))
-                        if 180 <= sa < 1850:
+                        if a_min <= sa < a_cube:
                             srect = cv2.minAreaRect(sc); obbs.append(self._mk_obb(str(idx), color, "cube", srect, sa, self.top_pixel_to_xy(*srect[0], z_plane=0.0175))); idx += 1
-                kind = "cube" if (area < 1850 and p80_sat > 85.0) else ("bin" if color == "green" else "zone")
+                kind = "cube" if (area < a_cube and p80_sat > 85.0) else ("bin" if color == "green" else "zone")
                 obbs.append(self._mk_obb(str(idx), color, kind, rect, area, xy)); idx += 1
         obbs.extend(self._foreground_obbs(top_rgb, masks, start_id=idx))
         cubes = [o for o in obbs if o["kind"] == "cube"]
@@ -160,6 +162,7 @@ class Eyes:
             self.last_cv_wall_s += time.perf_counter() - t0
             return pick_fg
         keys = [color] if known_color else ["red", "blue", "yellow"]
+        s_area = max(0.5, (wrist_rgb.shape[0] * wrist_rgb.shape[1]) / (240.0 * 320.0))
         best, fallback, ker = None, None, np.ones((3, 3), np.uint8)
         hi_sat = (hsv_raw[:, :, 1] >= 165).astype(np.uint8) * 255
         for k in keys:
@@ -167,7 +170,7 @@ class Eyes:
                 for c in cv2.findContours(m_use, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
                     area = float(cv2.contourArea(c))
                     bx, by, bw, bh = cv2.boundingRect(c)
-                    if area < 220 or area > 42000 or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
+                    if area < 220 * s_area or area > 42000 * s_area or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
                         continue
                     c_mask = np.zeros(m_use.shape, dtype=np.uint8)
                     cv2.drawContours(c_mask, [c], -1, 255, -1)
@@ -178,7 +181,7 @@ class Eyes:
                     score = area - 2.0 * np.hypot(u - self.w * 0.5, v - self.h * 0.52)
                     if pass_idx == 0 and msat >= 165.0 and (best is None or score > best[0]):
                         best = (score, float(u), float(v), area)
-                    elif pass_idx == 1 and msat >= 110.0 and area < 16000 and (fallback is None or score > fallback[0]):
+                    elif pass_idx == 1 and msat >= 110.0 and area < 16000 * s_area and (fallback is None or score > fallback[0]):
                         fallback = (score, float(u), float(v), area)
         pick = best or fallback
         if pick is None and not known_color:
@@ -266,8 +269,12 @@ class Eyes:
         sx, sy = 512.0 / self.w, 512.0 / self.h
         for o in obbs:
             u, v = int(o["uv"][0] * sx), int(o["uv"][1] * sy)
+            lbl = f"[{o['id']}:{o['color']}]"
+            pos = (max(4, u - 24), max(16, v - 12))
+            cv2.circle(top_512, (u, v), 10, (0, 0, 0), 4)
             cv2.circle(top_512, (u, v), 10, (255, 255, 0), 2)
-            cv2.putText(top_512, f"[{o['id']}:{o['color'][0].upper()}]", (max(4, u - 18), max(16, v - 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 2)
+            cv2.putText(top_512, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(top_512, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1, cv2.LINE_AA)
         ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(np.hstack([top_512, wrist_512]), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 75])
         compact = [{"id": o["id"], "c": o["color"], "k": o["kind"], "xyz": o["xyz"], "y": o["yaw"], **({"gap": o["min_gap_m"]} if "min_gap_m" in o else {})} for o in obbs]
         self.last_cv_wall_s += time.perf_counter() - t0

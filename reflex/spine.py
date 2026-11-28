@@ -299,7 +299,8 @@ class Spine:
         for color, st, pheld in goals:
             if (c := max((o for o in obbs if o["color"] == color and o["kind"] == "cube"), key=lambda o: o["area"], default=None)) is None: continue
             c_xyz, stack, ptgt = np.array(c["xyz"], dtype=np.float64), bool(st.get("stack_align", False)), str(st.get("target") or "")
-            g = (next((o for o in obbs if o["color"] == st.get("align_target", "blue") and o["kind"] == "cube"), None) if stack else
+            align_col = str(st.get("align_target") or (ptgt if ptgt in ("red", "blue", "yellow") else "blue"))
+            g = (next((o for o in obbs if o["color"] == align_col and o["kind"] == "cube"), None) if stack else
                  next((o for o in obbs if o["kind"] == "bin"), None) if ptgt == "bin" else
                  next((o for o in obbs if o["color"] == ptgt.removeprefix("zone_") and o["kind"] == "zone"), None) if ptgt else None)
             if stack and g is None: continue
@@ -313,7 +314,7 @@ class Spine:
             d = ref[:2] - c_xyz[:2]
             pxyz = np.array([g["xyz"][0] + d[0], g["xyz"][1] + d[1], max(float(st["xyz"][2]), 0.052 if stack else 0.0)]) if g is not None else np.array(st["xyz"], dtype=np.float64)
             if g is None and not st.get("world_frame", False): pxyz[:2] += d
-            self.place(pxyz, float(g["yaw"] if stack else st.get("yaw", 0.0)), eyes=eyes, stack_align=stack, target_hint=st.get("align_target", "blue"))
+            self.place(pxyz, float(g["yaw"] if stack else st.get("yaw", 0.0)), eyes=eyes, stack_align=stack, target_hint=align_col)
             return 0
         for color in sweeps:
             yc = next((o for o in obbs if o["color"] == color and o["xyz"][0] >= 0.13), None)
@@ -363,7 +364,8 @@ class Spine:
                 elif not held: misses += 1
             elif op == "place":
                 ptgt, pheld = last_pick; last_pick = (None, True)
-                if pheld: self.place(xyz, yaw, eyes=eyes, stack_align=bool(st.get("stack_align", False)), target_hint=st.get("align_target", "blue"))
+                align_col = str(st.get("align_target") or (tgt if tgt in ("red", "blue", "yellow") else "blue"))
+                if pheld: self.place(xyz, yaw, eyes=eyes, stack_align=bool(st.get("stack_align", False)), target_hint=align_col)
                 if ptgt: goals.append((ptgt, st, pheld))
             elif op == "sweep":
                 goal = np.asarray(st.get("goal_xyz", [0.24, 0.12, 0.018]), dtype=np.float64).copy(); goal[:2] += ep_cam_delta
