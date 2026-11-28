@@ -22,10 +22,16 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mcp", help="Run stdio MCP server for Claude Code, Codex & Cursor")
     b = sub.add_parser("bench", help="Run 0-token Tier 0 80-ep DR benchmark"); b.add_argument("--n", type=int, default=20)
     e = sub.add_parser("eval", help="Run Ep 1 -> Ep 5 compounding Tier 2 eval"); e.add_argument("--dump-packets", action="store_true")
-    for name in ("run", "race"):
-        r = sub.add_parser(name, help="Launch interactive jetRUA Studio"); r.add_argument("--host", default="127.0.0.1"); r.add_argument("--port", type=int, default=8080)
+    for name in ("view", "studio", "run"):
+        v = sub.add_parser(name, help="Launch native Rerun-style jetRUA Viewer (port-agnostic)")
+        v.add_argument("--host", default="127.0.0.1")
+        v.add_argument("--port", type=int, default=0)
+        v.add_argument("--headless", action="store_true")
+    r = sub.add_parser("race", help="Launch legacy benchmark race web server")
+    r.add_argument("--host", default="127.0.0.1")
+    r.add_argument("--port", type=int, default=8080)
     argv_use = list(sys.argv[1:] if argv is None else argv)
-    args = ap.parse_args(["run", *argv_use] if (not argv_use or argv_use[0].startswith("-")) else argv_use)
+    args = ap.parse_args(["view", *argv_use] if (not argv_use or argv_use[0].startswith("-")) else argv_use)
     if args.cmd == "info":
         from jetrua.llm import active_config
         from reflex.sim_bench import query_memory_mb
@@ -43,9 +49,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "eval":
         from tests.run_tier2_eval import dump_turn0_packets, run_tier2
         print(dump_turn0_packets() if args.dump_packets else json.dumps({k: v for k, v in run_tier2().items() if k != "episodes"}, indent=2))
-    else:
+    elif args.cmd == "race":
         from reflex.web_race import run_server
         run_server(host=getattr(args, "host", "127.0.0.1"), port=getattr(args, "port", 8080))
+    else:
+        from jetrua.viewer import run_viewer
+        return run_viewer(host=getattr(args, "host", "127.0.0.1"), port=getattr(args, "port", 0), headless=bool(getattr(args, "headless", False)))
     return 0
 
 
