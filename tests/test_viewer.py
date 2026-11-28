@@ -8,6 +8,19 @@ import urllib.request
 from pathlib import Path
 
 from jetrua.viewer import start_viewer_server
+from reflex.brain import Brain, parse_and_clamp_dag
+
+
+def test_parse_normalizes_obb_ids_and_canary_promotion(tmp_path: Path) -> None:
+    obbs = '[{"id":"1","c":"red","k":"cube","xyz":[0.23,-0.05,0.0175],"y":0.2},{"id":"2","c":"green","k":"bin","xyz":[0.22,0.12,0.0175],"y":0.0}]'
+    dag = parse_and_clamp_dag('{"task":"so101_pick_place","steps":[{"op":"pick","target":"1","xyz":[0.23,-0.05,0.0175],"parallax":false},{"op":"place","target":"2","xyz":[0.22,0.12,0.0175]}]}', "so101_pick_place", obbs)
+    assert dag["steps"][0]["target"] == "red" and dag["steps"][1]["target"] == "bin" and dag["steps"][1]["xyz"][2] >= 0.036
+
+    br = Brain(priors_path=tmp_path / "priors.json")
+    p = br.update_priors_sync(True, {"misses": 0, "grasp_history": [{"held": True, "raw_xy": [0.20, 0.0], "fk_xy": [0.21, -0.01]}]}, [])
+    assert p["canary"]["promoted"] is True and p["active"]["parallax_mode"] == "single_flyby"
+    p_rb = br.update_priors_sync(False, {"misses": 2, "grasp_history": []}, [])
+    assert p_rb["canary"]["promoted"] is False and p_rb["canary"]["rollback_count"] == 1
 
 
 def _req(url: str, method: str = "GET", body: dict | None = None) -> dict:

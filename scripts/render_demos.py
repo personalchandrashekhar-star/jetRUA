@@ -25,7 +25,7 @@ from reflex.brain import AgyNeonStream, Brain, REFLEX_ROBOT_MODEL, find_agy_bin
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv
 from reflex.spine import Spine
-from tests.mock_neon import mock_neon_plan
+from jetrua.mock_oracle import mock_neon_plan
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:

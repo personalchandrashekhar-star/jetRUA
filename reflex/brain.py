@@ -1,7 +1,7 @@
 """Turn-0 DAG compiler + async calibration watchdog + Canary priors.json."""
 from __future__ import annotations
 
-import base64, copy, json, os, re, shutil, subprocess, tempfile, threading, time, urllib.request
+import copy, json, os, re, shutil, subprocess, tempfile, threading, time
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -198,6 +198,8 @@ def save_priors(path: Path, priors: dict[str, Any]) -> None:
 class Brain:
     """Turn-0 VLM planner + off-path Canary priors compiler."""
 
+    _shared_ultra_stream: AgyNeonStream | None = None
+
     def __init__(self, priors_path: Path | None = None, model: str | None = None) -> None:
         self.priors_path = priors_path or (Path(__file__).resolve().parent.parent / "priors.json")
         self.model = model or REFLEX_ROBOT_MODEL
@@ -209,35 +211,34 @@ class Brain:
         bridge_plans: dict[str, Any] | None = None, episode_key: str | None = None, stream: AgyNeonStream | None = None,
         workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
     ) -> tuple[dict[str, Any], float, int]:
-        """Single blocking Turn-0 inference call (Gemini Ultra stream-json -> REST -> oracle)."""
+        """Single Turn-0 inference call (configured REST API -> Ultra stream -> mock oracle)."""
         t0 = time.perf_counter()
         if bridge_plans and episode_key and episode_key in bridge_plans:
             entry = bridge_plans[episode_key]
             tok = int(entry.get("tokens", 680)); self.tokens_spent += tok
             return parse_and_clamp_dag(entry.get("dag", entry), task, obb_json, workspace_bounds=workspace_bounds), time.perf_counter() - t0, tok
-        if os.environ.get("REFLEX_VLM_MODE", "") != "mock":
+        live_ok = os.environ.get("REFLEX_VLM_MODE", "") != "mock"
+        if live_ok:
             try:
-                from jetrua.llm import call_configured_llm
+                from jetrua.llm import active_config, call_configured_llm
                 r = call_configured_llm(NEON_SYSTEM_PROMPT, f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}", jpg_bytes)
                 if r is not None:
                     self.tokens_spent += r[1]; self.last_usage = {**r[2], "fresh_tokens": r[1], "cached_tokens": 0, "raw": r[0]}
                     return parse_and_clamp_dag(r[0], task, obb_json, workspace_bounds=workspace_bounds), time.perf_counter() - t0, r[1]
+                if stream is None and active_config().get("provider") == "ultra" and not os.environ.get("PYTEST_CURRENT_TEST") and find_agy_bin():
+                    if Brain._shared_ultra_stream is None:
+                        Brain._shared_ultra_stream = AgyNeonStream(model=self.model)
+                    stream = Brain._shared_ultra_stream
             except Exception as exc:
                 self.last_usage = {"error": str(exc), "source": "llm-error"}
-        if stream is not None and os.environ.get("REFLEX_VLM_MODE", "") != "mock":
-            raw_txt, u, dt = stream.ask_dag(task, self.priors["active"]["cam_xy_residual_m"], obb_json)
-            tok = int(u.get("fresh_tokens", 0)); self.tokens_spent += tok
-            self.last_usage = {**u, "model": stream.model, "raw": raw_txt, "source": "gemini-ultra"}
-            return parse_and_clamp_dag(raw_txt, task, obb_json, workspace_bounds=workspace_bounds), dt, tok
-        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        if api_key and os.environ.get("REFLEX_VLM_MODE", "") != "mock":
-            body = json.dumps({"system_instruction": {"parts": [{"text": NEON_SYSTEM_PROMPT}]}, "contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpg_bytes).decode()}}, {"text": f"task={task} priors={json.dumps(self.priors['active']['cam_xy_residual_m'])} obbs={obb_json}"}]}], "generationConfig": {"temperature": 0.0, "maxOutputTokens": 260, "responseMimeType": "application/json"}}).encode()
-            with urllib.request.urlopen(urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={api_key}", data=body, headers={"Content-Type": "application/json"}), timeout=8.0) as r:
-                res = json.loads(r.read().decode())
-            txt = res["candidates"][0]["content"]["parts"][0]["text"]
-            tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 720) or 720); self.tokens_spent += tok
-            self.last_usage = {"fresh_tokens": tok, "cached_tokens": 0, "model": self.model, "raw": txt, "source": "gemini-api"}
-            return parse_and_clamp_dag(txt, task, obb_json, workspace_bounds=workspace_bounds), time.perf_counter() - t0, tok
+        if stream is not None and live_ok:
+            try:
+                raw_txt, u, dt = stream.ask_dag(task, self.priors["active"]["cam_xy_residual_m"], obb_json)
+                tok = int(u.get("fresh_tokens", 0)); self.tokens_spent += tok
+                self.last_usage = {**u, "model": stream.model, "raw": raw_txt, "source": "gemini-ultra"}
+                return parse_and_clamp_dag(raw_txt, task, obb_json, workspace_bounds=workspace_bounds), dt, tok
+            except Exception as exc:
+                self.last_usage = {"error": str(exc), "source": "ultra-error"}
         if oracle_fn is not None:
             dag = parse_and_clamp_dag(oracle_fn(task, obb_json, self.priors.get("active")), task, obb_json, workspace_bounds=workspace_bounds)
             self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "mock-turn0", "raw": json.dumps(dag), "source": "mock"}

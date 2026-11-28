@@ -20,5 +20,7 @@ artifacts/so101_hw_priors.json
 artifacts/so101_cam_calib.json
 artifacts/viewer_sim_priors.json
 artifacts/trajectories/
+artifacts/turn0_packets/
+artifacts/tier2_priors/
 .libero-venv
 .libero-venv/

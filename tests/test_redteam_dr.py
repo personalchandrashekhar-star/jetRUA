@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS
 from reflex.spine import Spine
-from tests.mock_neon import mock_neon_plan
+from jetrua.mock_oracle import mock_neon_plan
 
 
 def test_redteam_adversarial_dr() -> None:

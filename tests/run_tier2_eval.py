@@ -20,7 +20,7 @@ from reflex.brain import AgyNeonStream, Brain, find_agy_bin, save_priors
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
 from reflex.spine import Spine
-from tests.mock_neon import mock_neon_plan
+from jetrua.mock_oracle import mock_neon_plan
 
 VLM_TIMEOUT_S = 45.0
 

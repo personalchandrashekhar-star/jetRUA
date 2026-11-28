@@ -27,9 +27,6 @@ def main(argv: list[str] | None = None) -> int:
         v.add_argument("--host", default="127.0.0.1")
         v.add_argument("--port", type=int, default=0)
         v.add_argument("--headless", action="store_true")
-    r = sub.add_parser("race", help="Launch legacy benchmark race web server")
-    r.add_argument("--host", default="127.0.0.1")
-    r.add_argument("--port", type=int, default=8080)
     argv_use = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(["view", *argv_use] if (not argv_use or argv_use[0].startswith("-")) else argv_use)
     if args.cmd == "info":
@@ -49,9 +46,6 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "eval":
         from tests.run_tier2_eval import dump_turn0_packets, run_tier2
         print(dump_turn0_packets() if args.dump_packets else json.dumps({k: v for k, v in run_tier2().items() if k != "episodes"}, indent=2))
-    elif args.cmd == "race":
-        from reflex.web_race import run_server
-        run_server(host=getattr(args, "host", "127.0.0.1"), port=getattr(args, "port", 8080))
     else:
         from jetrua.viewer import run_viewer
         return run_viewer(host=getattr(args, "host", "127.0.0.1"), port=getattr(args, "port", 0), headless=bool(getattr(args, "headless", False)))
