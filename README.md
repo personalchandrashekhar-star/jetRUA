@@ -1,11 +1,12 @@
 # jetRUA
 
-**jetRUA** is a lightweight Python harness that lets any cloud or `< 8 GB` local LLM control robot arms at 50 Hz from standard RGB cameras. The LLM plans the task once at the start of an episode; `jetRUA` checks collisions in MuJoCo (`12 ms`), solves 5/6-joint inverse kinematics (`mink` / DLS), runs the 50 Hz joint loop on CPU (`0 MB` runtime VRAM), and calibrates camera offsets across episodes in `priors.json`.
+**jetRUA** is a lightweight Python harness that turns any cloud VLM or `< 8 GB` local LLM into a **50 Hz robot controller from plain RGB webcams** (`0 MB` runtime VRAM, no depth sensor). Instead of burning 5–10 slow VLM calls inside the motor loop, the LLM plans **once at Turn 0** (`~2.7k` tokens, with native open-vocabulary `box_2d` grounding); `jetRUA` pre-flights contacts in a shadow MuJoCo twin (`12 ms`), triangulates depth to `< 2 mm` via 2-height wrist parallax, executes 5/6-DoF IK (`mink` / DLS) at 50 Hz on CPU with in-place `+5.5 cm` grasp recovery, and self-calibrates camera drift across episodes in `priors.json`.
 
 <div align="center">
 
 [![Tests](https://github.com/personalchandrashekhar-star/jetRUA/actions/workflows/ci.yml/badge.svg)](https://github.com/personalchandrashekhar-star/jetRUA/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3b82f6.svg)](https://www.python.org/downloads/)
+[![0 MB Runtime VRAM](https://img.shields.io/badge/Runtime_VRAM-0_MB_(CPU_50Hz)-0ea5e9.svg)](#why-jetrua)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![MCP Ready](https://img.shields.io/badge/MCP-Claude%20%7C%20Codex%20%7C%20Cursor-10b981.svg)](./AGENTS.md)
 
@@ -14,6 +15,13 @@
 <p align="center">
   <img src="./docs/assets/hero_bimanual_yam.png" alt="jetRUA Bimanual YAM — Packing vs Shape Sorting" width="100%">
 </p>
+
+## Why jetRUA
+
+- **1 LLM Call per Episode (`−84%` Tokens, `0 MB` Runtime VRAM):** Call any VLM once at Turn 0 (`pick`, `place`, `push`, `pull`, `sweep`, `singulate`, `inspect`, `move` + arbitrary `box_2d` targets and side-grasp `pitch_deg`), then run the entire 50 Hz trajectory locally in `< 900 MB` CPU RAM.
+- **Depth-Free `< 2 mm` Wrist Parallax + Self-Calibrating `priors.json`:** Survives `±2 cm / ±3.5°` camera bumps using standard RGB webcams — triangulates object height from two wrist stops and updates camera XY offsets from real grasp encoders (with automatic canary promotion & rollback).
+- **`12 ms` MuJoCo Contact Preflight + In-Place Recovery:** Dry-runs planned joint trajectories in a shadow `MjData` twin before moving actuators, enforces workspace/keep-out floors, and retries missed grasps directly `+5.5 cm` above the object without re-querying the LLM.
+- **Native Rerun-Style Desktop Viewer (Zero `localhost` Tab Clutter):** Launching `jetrua` opens a port-agnostic native OS window (`pywebview`) that auto-discovers cameras & serial arms, lets you hide/restore unused feeds, refreshes modalities every `30s`, and exports 50 Hz trajectories in one click.
 
 ## Quickstart
 
@@ -62,26 +70,26 @@ Closed-loop `mink` QP inverse kinematics picking randomized red and blue cubes i
 
 ---
 
-## Benchmarks
+## MuJoCo Simulation Benchmarks (RGB-Only, `0` Depth Sensors)
 
-Matched against the same live Gemini LLM over **60 domain-randomized episodes** (`±2 cm / ±3.5°` camera jitter, low friction, touching cubes) and a **Multi-Turn REPL** baseline:
+Evaluated in closed-loop MuJoCo physics (strictly from rendered RGB camera frames, zero ground-truth object `xpos` reads) across **60 domain-randomized live-Gemini episodes** with `±2 cm / ±3.5°` camera rig perturbations, low friction, and touching cubes, alongside an uncalibrated 6-turn step-by-step REPL ablation:
 
 <p align="center">
-  <img src="./docs/assets/benchmark_chart.svg" alt="Matched Multi-Turn REPL vs jetRUA benchmark chart" width="100%">
+  <img src="./docs/assets/benchmark_chart.svg" alt="MuJoCo DR Simulation — Uncalibrated REPL vs jetRUA" width="100%">
 </p>
 
 <p align="center">
-  <img src="./docs/assets/learning_curve.svg" alt="jetRUA Ep 1 to Ep 5 self-calibrating learning curve" width="100%">
+  <img src="./docs/assets/learning_curve.svg" alt="jetRUA Ep 1 to Ep 5 self-calibrating learning curve in MuJoCo DR" width="100%">
 </p>
 
-| Metric | Multi-Turn REPL (`12` eps) | **jetRUA `Ep 1` Cold** | **jetRUA `Ep 5` Calibrated** | Delta |
-| :--- | :---: | :---: | :---: | :---: |
-| **Solve Rate (Live LLM DR)** | `8.3%` (`1/12`, `6t` max) | `75.0%` (`9/12`) | **`100.0%`** (`12/12`; `88.3%` / `60` eps) | **`12.0×` solve rate** |
-| **Wall-Clock Time** | `42.95 s` (`35.2 s` LLM) | `25.05 s` | **`19.25 s`** (`15.4 s` motion) | **`2.23×` faster** |
-| **Calls & Tokens / Ep** | `5.67` turns · `17,452` tok | `1` call · `2,720` tok | **`1`** call · `2,720` tok | **`−84.4%` tokens** |
-| **Other Suites** | — | Tier-0: **`92.5%`** (`74/80`) | YAM: **`95.0%`** (`19/20`) | **`868 MB` RAM / `0 MB` VRAM** |
+| Metric (MuJoCo DR Sim) | Uncalibrated REPL (`12` eps, `6t` cap) | **jetRUA `Ep 1` Cold** | **jetRUA `Ep 5` Calibrated** | Engineering Takeaway |
+| :--- | :---: | :---: | :---: | :--- |
+| **Sim Solve Rate (Live Gemini)** | `8.3%` (`1/12` under `±2 cm` bump) | `75.0%` (`9/12`) | **`100.0%`** (`12/12`; `88.3%` / `53/60` eps) | **`+25%` self-calibration gain (`Ep 1 → Ep 5`)** |
+| **Sim Motion + Live LLM Time** | `42.95 s` (`35.2 s` LLM + `7.8 s` motion) | `25.05 s` | **`19.25 s`** (`15.4 s` 50 Hz motion + `4.9 s` LLM) | **`2.23×` faster (`< 0.6 s` CPU compute)** |
+| **Calls & Tokens / Ep** | `5.67` turns · `17,452` tok | `1` call · `2,720` tok | **`1`** call · `2,720` tok | **`−84.4%` tokens · `−82.4%` VLM calls** |
+| **Multi-Robot Sim Suites** | — | SO-101 Tier-0: **`92.5%`** (`74/80`) | Bimanual YAM: **`95.0%`** (`19/20`) | **`868 MB` peak RAM / `0 MB` VRAM** |
 
-Full reproduction commands and per-task tables are in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md).
+Full methodology, ablation scope notes, and 1-command reproduction with any API key (`jetrua auth`) are in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md).
 
 ---
 

@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 315" width="920" height="315">
   <rect width="920" height="315" rx="12" fill="#0d1117"/>
-  <text x="32" y="32" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16" font-weight="700">Self-Calibrating priors.json Flywheel (60 Live-LLM Episodes Across 3 Camera Rigs)</text>
+  <text x="32" y="32" fill="#f9fafb" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="16" font-weight="700">MuJoCo Sim Self-Calibrating priors.json Flywheel (60 Live-LLM Episodes, 3 Bumped Rigs)</text>
   <line x1="65" y1="264" x2="415" y2="264" stroke="#30363d" stroke-width="1.5"/>
   <line x1="505" y1="264" x2="855" y2="264" stroke="#30363d" stroke-width="1.5"/>
-  <text x="65" y="54" fill="#93c5fd" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Total Wall-Clock Time (Live LLM + Motion, s)</text>
+  <text x="65" y="54" fill="#93c5fd" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Sim Motion + Live LLM Latency (s)</text>
   <text x="505" y="54" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" font-size="13" font-weight="600">Episode Success Rate (%) · Depth-Free</text>
   <polyline fill="none" stroke="#3b82f6" stroke-width="3" points="85,108.4 163,143.7 241,155.5 319,151.9 397,143.9"/>
   <polyline fill="none" stroke="#10b981" stroke-width="3" points="525,124.0 603,93.3 681,78.0 759,124.0 837,78.0"/>

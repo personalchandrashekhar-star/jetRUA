@@ -85,6 +85,11 @@ class ReplNeonStream(AgyNeonStream):
         self._update_delta(res.get("usage") or {})
 
     def ensure_warm(self, respawn_if_turns_ge: int = 12) -> None:
+        from jetrua.llm import active_config
+        cfg = active_config()
+        if cfg.get("provider") != "ultra" and cfg.get("configured"):
+            self.status = "ready"
+            return
         with self._lock:
             if self._proc is None or self._proc.poll() is not None or self.turns >= respawn_if_turns_ge:
                 self._spawn()
@@ -97,6 +102,11 @@ class ReplNeonStream(AgyNeonStream):
             '{"move_xyz":[x,y,z],"yaw":rad,"jaw":"open"|"close","done":bool}. '
             f"obs={json.dumps(obs_payload, separators=(',', ':'))}"
         )
+        from jetrua.llm import call_configured_llm
+        rest = call_configured_llm(REPL_SYSTEM_PROMPT, prompt, None)
+        if rest is not None:
+            txt, tok, _meta = rest
+            return txt, {"fresh_tokens": tok, "cached_tokens": 0, "output_tokens": 0}, time.perf_counter() - t0
         with self._lock:
             if self._proc is None or self._proc.poll() is not None or self.turns >= 24:
                 self._spawn()
