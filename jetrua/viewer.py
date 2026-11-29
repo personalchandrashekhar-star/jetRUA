@@ -337,7 +337,7 @@ class ViewerRuntime:
             obbs = eyes.extract_top_obbs(obs["top_rgb"])
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
-            eyes.resolve_step_boxes(dag)
+            eyes.resolve_step_boxes(dag, obbs)
             if not dag.get("steps") and not is_noop_instruction(prompt):
                 dag = mock_neon_plan(prompt, oj, br.priors["active"])
             self._log(f"Turn-0 plan: {len(dag.get('steps', []))} step(s) for {task}")

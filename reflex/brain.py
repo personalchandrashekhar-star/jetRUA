@@ -12,8 +12,9 @@ VALID_OPS = ("singulate", "pick", "place", "sweep", "push", "pull", "move", "ins
 
 NEON_SYSTEM_PROMPT = (
     "You are jetRUA Turn-0 robot planner. Do NOT call any tools. Reply ONLY minified JSON "
-    '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"height_m":m,"parallax":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]}. '
-    "Match exact object colors requested in task (never swap red and blue!). "
+    '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"jaw_val":deg,"height_m":m,"parallax":bool,"wrap_mod90":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]}. '
+    "Match exact object colors/types requested in task (never swap red/blue or grab a block when asked for the green tray/bin!). "
+    "To pick the tray/bin itself, emit op=pick,target='bin' (auto-grasps thin rim wall); if asked to hold/keep in mid-air, omit place and append op=move,xyz=[x,y,0.165],jaw_val=6.0. "
     "For objects not in obbs, emit box_2d (0-1000) and optional height_m/pitch_deg (-35 for side-grasp). "
     "For cube tasks: use exact color/zone name (red,blue,yellow,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick; when stacking A onto B, pick A then place with target=B,z=0.052,stack_align=true,align_target=B; sweep xyz=yellow,goal_xyz=green; if gap<0.015 emit singulate first."
 )
@@ -147,6 +148,7 @@ def parse_and_clamp_dag(
             data = {"task": task_fallback, "steps": []}
     obb_list = json.loads(obbs) if isinstance(obbs, str) else (obbs or [])
     id_map = {str(o.get("id")): ("bin" if (o.get("k") or o.get("kind")) == "bin" else (o.get("c") or o.get("color"))) for o in obb_list}
+    bin_obb = next((o for o in obb_list if (o.get("k") or o.get("kind")) == "bin"), None)
     kind_by_tgt: dict[str, str] = {}
     for o in obb_list:
         c, k = str(o.get("c") or o.get("color") or ""), str(o.get("k") or o.get("kind") or "")
@@ -164,8 +166,20 @@ def parse_and_clamp_dag(
         clean = {**st, "op": op, "xyz": [round(float(v), 4) for v in xyz]}
         if str(clean.get("target")) in id_map:
             clean["target"] = id_map[str(clean["target"])]
+        if str(clean.get("target") or "").lower() in ("tray", "green_tray", "green_bin"):
+            clean["target"] = "bin"
         if op == "pick":
-            clean["parallax"] = True if "parallax" not in st else bool(st["parallax"])
+            tgt_p = str(clean.get("target") or "")
+            if (tgt_p == "bin" or (tgt_p == "green" and bin_obb is not None)) and bin_obb is not None and "box_2d" not in st:
+                rim = bin_obb.get("rim") or bin_obb.get("rim_xyz") or [bin_obb["xyz"][0], bin_obb["xyz"][1] - 0.050, 0.020]
+                ry = float(bin_obb.get("ry", bin_obb.get("rim_yaw", 1.571)))
+                clean["target"] = "bin"
+                clean["xyz"] = [round(float(v), 4) for v in np.clip(np.asarray(rim, dtype=np.float64), ws_lo, ws_hi)]
+                clean["yaw"] = round(ry, 3)
+                clean["wrap_mod90"] = False
+                clean["parallax"] = False
+            else:
+                clean["parallax"] = True if "parallax" not in st else bool(st["parallax"])
         elif op == "place":
             tgt = str(clean.get("target") or ""); tk = kind_by_tgt.get(tgt, "")
             if tgt == "bin" or tk == "bin": clean["xyz"][2] = round(max(float(clean["xyz"][2]), 0.036), 4)

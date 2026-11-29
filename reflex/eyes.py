@@ -80,12 +80,30 @@ class Eyes:
                         short_v = eigvecs[:, 0]  # minor eigenvector = narrowest local pinch axis
                         aspect = max(aspect, float(np.sqrt(max(eigvals[1], 1e-9) / max(eigvals[0], 1e-9))))
         yaw = float(np.arctan2(short_v[1], short_v[0]))
-        return {
+        out: dict[str, Any] = {
             "id": oid, "color": col, "kind": knd, "uv": [round(u_g, 1), round(v_g, 1)], "area": int(area),
             "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175],
             "yaw": round(yaw, 3), "dims_m": [round(max(l0, l1), 4), round(min(l0, l1), 4)],
             "wrap_mod90": bool(aspect <= 1.32 and knd == "cube"),
         }
+        if knd == "bin":
+            # Compute all 4 wall rim-pinch poses (jaw pinches thin wall perpendicular to rim, never hollow center!)
+            corners = [self.top_pixel_to_xy(box[k][0], box[k][1], z_plane=0.020) for k in range(4)]
+            rims = []
+            for k in range(4):
+                mid = 0.5 * (corners[k] + corners[(k + 1) % 4])
+                inward = xy - mid
+                in_norm = float(np.linalg.norm(inward))
+                if in_norm < 1e-4:
+                    continue
+                u_in = inward / in_norm
+                p_rim = mid + 0.002 * u_in
+                rims.append((float(np.hypot(mid[0] - 0.16, mid[1])), [round(float(p_rim[0]), 4), round(float(p_rim[1]), 4), 0.020], round(float(np.arctan2(u_in[1], u_in[0])), 3)))
+            if rims:
+                rims.sort(key=lambda r: r[0])
+                out["rim_xyz"], out["rim_yaw"] = rims[0][1], rims[0][2]
+                out["rims"] = [{"xyz": r[1], "yaw": r[2]} for r in rims]
+        return out
 
     def extract_top_obbs(self, top_rgb: np.ndarray) -> list[dict[str, Any]]:
         t0 = time.perf_counter()
@@ -111,7 +129,7 @@ class Eyes:
                         sa = float(cv2.contourArea(sc))
                         if a_min <= sa < a_cube:
                             srect = cv2.minAreaRect(sc); obbs.append(self._mk_obb(str(idx), color, "cube", srect, sa, self.top_pixel_to_xy(*srect[0], z_plane=0.0175))); idx += 1
-                kind = "cube" if (area < a_cube and p80_sat > 85.0) else ("bin" if color == "green" else ("zone" if area >= a_cube else "object"))
+                kind = "cube" if (area < a_cube and p80_sat > 85.0) else ("bin" if color == "green" else ("zone" if area >= 950.0 * s_area else "object"))
                 obbs.append(self._mk_obb(str(idx), "object" if kind == "object" else color, kind, rect, area, xy, c_mask=c_mask)); idx += 1
         obbs.extend(self._foreground_obbs(top_rgb, accepted_mask, start_id=idx))
         cubes = [o for o in obbs if o["kind"] == "cube"]
@@ -159,19 +177,37 @@ class Eyes:
             out.append({"id": str(i), "color": str(b.get("color") or lbl), "kind": kind, "uv": [round(u, 1), round(v, 1)], "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175], "yaw": 0.0})
         return out
 
-    def resolve_step_boxes(self, dag: dict[str, Any]) -> dict[str, Any]:
-        """Project any Turn-0 VLM 2D boxes ([ymin,xmin,ymax,xmax] in 0..1000) into 3D workspace coords."""
+    def resolve_step_boxes(self, dag: dict[str, Any], obbs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Project Turn-0 VLM 2D boxes ([ymin,xmin,ymax,xmax] in 0..1000) without clobbering exact OBB rays, and orient bin rim grasps."""
+        obb_by_c = {str(o.get("color")): o for o in (obbs or []) if o.get("kind") in ("cube", "object")}
+        bin_obb = next((o for o in (obbs or []) if o.get("kind") == "bin"), None)
         for st in dag.get("steps", []):
             z_plane = float(st.get("height_m", st.get("z_m", st.get("xyz", [0.22, 0.0, 0.0175])[2] if isinstance(st.get("xyz"), list) and len(st["xyz"]) == 3 else 0.0175)))
             z_plane = float(np.clip(z_plane, 0.010, 0.14))
+            tgt = str(st.get("target") or "")
             for b_key, xyz_key in (("box_2d", "xyz"), ("goal_box_2d", "goal_xyz")):
                 box = st.get(b_key)
-                if isinstance(box, (list, tuple)) and len(box) == 4:
-                    ymin, xmin, ymax, xmax = [float(v) for v in box]
-                    u, v = (xmin + xmax) * 0.5 * self.w / 1000.0, (ymin + ymax) * 0.5 * self.h / 1000.0
-                    xy = self.top_pixel_to_xy(u, v, z_plane=z_plane)
-                    st[xyz_key] = [round(float(np.clip(xy[0], self.ws_x[0], self.ws_x[1])), 4),
-                                   round(float(np.clip(xy[1], self.ws_y[0], self.ws_y[1])), 4), round(z_plane, 4)]
+                if not (isinstance(box, (list, tuple)) and len(box) == 4):
+                    continue
+                # Preserve exact OBB ray coordinates if step already matched a known non-bin OBB (Run 1 fix)
+                if b_key == "box_2d" and tgt in obb_by_c and isinstance(st.get("xyz"), list) and len(st["xyz"]) == 3:
+                    if float(np.linalg.norm(np.asarray(st["xyz"][:2]) - np.asarray(obb_by_c[tgt]["xyz"][:2]))) < 0.025:
+                        continue
+                ymin, xmin, ymax, xmax = [float(v) for v in box]
+                u, v = (xmin + xmax) * 0.5 * self.w / 1000.0, (ymin + ymax) * 0.5 * self.h / 1000.0
+                xy = self.top_pixel_to_xy(u, v, z_plane=z_plane)
+                st[xyz_key] = [round(float(np.clip(xy[0], self.ws_x[0], self.ws_x[1])), 4),
+                               round(float(np.clip(xy[1], self.ws_y[0], self.ws_y[1])), 4), round(z_plane, 4)]
+            # Always align jaw pinch perpendicular to the tray wall when picking `bin` (even if VLM emitted box_2d + yaw=0)
+            if st.get("op") == "pick" and tgt == "bin":
+                if bin_obb is not None:
+                    cand_rims = bin_obb.get("rims") or ([{"xyz": bin_obb["rim_xyz"], "yaw": bin_obb["rim_yaw"]}] if "rim_xyz" in bin_obb else [])
+                    if cand_rims:
+                        p_xy = np.asarray(st["xyz"][:2], dtype=np.float64)
+                        best_r = min(cand_rims, key=lambda r: float(np.linalg.norm(np.asarray(r["xyz"][:2]) - p_xy)))
+                        st["xyz"], st["yaw"] = list(best_r["xyz"]), float(best_r["yaw"])
+                st["wrap_mod90"] = False
+                st["parallax"] = False
         return dag
 
     def _find_wrist_foreground_centroid(self, wrist_rgb: np.ndarray) -> tuple[float, float, float] | None:
@@ -185,7 +221,8 @@ class Eyes:
         for c in cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             area = float(cv2.contourArea(c))
             bx, by, bw, bh = cv2.boundingRect(c)
-            if area < 120 * s_area or area > 42000 * s_area or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
+            # Exclude bottom border (robot's own gripper jaws in wrist_cam) and full-frame background slabs
+            if area < 120 * s_area or area > 42000 * s_area or bx <= 4 or by <= 4 or bx + bw >= self.w - 4 or by + bh >= self.h - 6:
                 continue
             (u, v), _, _ = cv2.minAreaRect(c)
             cm = np.zeros(fg.shape, np.uint8); cv2.drawContours(cm, [c], -1, 255, -1)
@@ -203,6 +240,8 @@ class Eyes:
     def _find_wrist_centroid(self, wrist_rgb: np.ndarray, color: str | None) -> tuple[float, float, float] | None:
         t0 = time.perf_counter()
         masks, hsv_raw = self._color_masks(wrist_rgb), cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2HSV)
+        if isinstance(color, str) and color.lower() in ("bin", "tray", "green_tray", "green_bin"):
+            color = "green"
         known_color = bool(color and color in masks)
         if color and not known_color:
             pick_fg = self._find_wrist_foreground_centroid(wrist_rgb)
@@ -213,22 +252,26 @@ class Eyes:
         best, fallback, ker = None, None, np.ones((3, 3), np.uint8)
         hi_sat = (hsv_raw[:, :, 1] >= 165).astype(np.uint8) * 255
         for k in keys:
+            allow_border = (k == "green")
+            max_a = (95000 if allow_border else 42000) * s_area
             for pass_idx, m_use in enumerate((cv2.morphologyEx(masks[k] & hi_sat, cv2.MORPH_OPEN, ker), masks[k])):
                 for c in cv2.findContours(m_use, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
                     area = float(cv2.contourArea(c))
                     bx, by, bw, bh = cv2.boundingRect(c)
-                    if area < 220 * s_area or area > 42000 * s_area or bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5:
+                    if area < 220 * s_area or area > max_a:
+                        continue
+                    if not allow_border and (bx <= 5 or by <= 5 or bx + bw >= self.w - 5 or by + bh >= self.h - 5):
                         continue
                     c_mask = np.zeros(m_use.shape, dtype=np.uint8)
                     cv2.drawContours(c_mask, [c], -1, 255, -1)
                     msat = float(np.percentile(hsv_raw[:, :, 1][c_mask > 0], 80))
-                    if msat < 105.0:
+                    if msat < (75.0 if allow_border else 105.0):
                         continue
                     (u, v), _, _ = cv2.minAreaRect(c)
                     score = area - 2.0 * np.hypot(u - self.w * 0.5, v - self.h * 0.52)
                     if pass_idx == 0 and msat >= 165.0 and (best is None or score > best[0]):
                         best = (score, float(u), float(v), area)
-                    elif pass_idx == 1 and msat >= 110.0 and area < 16000 * s_area and (fallback is None or score > fallback[0]):
+                    elif pass_idx == 1 and msat >= (75.0 if allow_border else 110.0) and area < (85000 if allow_border else 16000) * s_area and (fallback is None or score > fallback[0]):
                         fallback = (score, float(u), float(v), area)
         pick = best or fallback
         if pick is None and not known_color:
@@ -266,7 +309,11 @@ class Eyes:
         [spine.env.step_ctrl(spine.d_real.ctrl[spine.act_ids]) for _ in range(2)]
         ray1 = self._wrist_ray_at(spine, color)
         if ray1 is None:
-            for fx, fy, fz in ((0.19, 0.06, 0.110), (0.24, 0.02, 0.110), (0.19, -0.02, 0.110)):
+            # Strictly local +/- 2.5 cm nudge around VLM's target [nx, ny] — NEVER sweep across unrelated desk quadrants!
+            for fx, fy, fz in (
+                (float(np.clip(nx - 0.02, 0.13, 0.31)), float(np.clip(ny + 0.025, -0.16, 0.16)), 0.125),
+                (float(np.clip(nx + 0.02, 0.13, 0.31)), float(np.clip(ny - 0.025, -0.16, 0.16)), 0.125),
+            ):
                 spine.move_tcp(np.array([fx, fy, fz]), 0.0, jaw_val=spine.cfg.jaw_max)
                 ray1 = self._wrist_ray_at(spine, color)
                 if ray1 is not None:
@@ -330,6 +377,7 @@ class Eyes:
             {
                 "id": o["id"], "c": o["color"], "k": o["kind"], "xyz": o["xyz"], "y": o["yaw"],
                 **({"w90": o["wrap_mod90"]} if not o.get("wrap_mod90", True) else {}),
+                **({"rim": o["rim_xyz"], "ry": o["rim_yaw"]} if "rim_xyz" in o else {}),
                 **({"gap": o["min_gap_m"]} if "min_gap_m" in o else {}),
             }
             for o in obbs

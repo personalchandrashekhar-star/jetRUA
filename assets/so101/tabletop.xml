@@ -23,7 +23,7 @@
       <geom type="box" size="0.0175 0.0175 0.0175" mass="0.018" condim="6" friction="0.85 0.02 0.002" solref="0.008 1"/>
     </default>
     <default class="bin_wall">
-      <geom type="box" material="bin_mat" friction="0.8 0.01 0.001"/>
+      <geom type="box" material="bin_mat" mass="0.020" condim="6" friction="1.8 0.04 0.005" solref="0.008 1"/>
     </default>
     <default class="pad">
       <geom type="box" contype="0" conaffinity="0"/>
@@ -49,13 +49,14 @@
       <geom name="cube_yellow_geom" class="cube" material="yellow_cube_mat"/>
     </body>
 
-    <!-- Green open bin (9.4cm inner span, 3.2cm walls) -->
+    <!-- Green open bin (11.8cm inner span, 3.2cm walls, movable free body) -->
     <body name="bin" pos="0.22 0.13 0">
-      <geom class="bin_wall" size="0.051 0.051 0.002" pos="0 0 0.002"/>
-      <geom class="bin_wall" size="0.002 0.051 0.016" pos="0.049 0 0.016"/>
-      <geom class="bin_wall" size="0.002 0.051 0.016" pos="-0.049 0 0.016"/>
-      <geom class="bin_wall" size="0.051 0.002 0.016" pos="0 0.049 0.016"/>
-      <geom class="bin_wall" size="0.051 0.002 0.016" pos="0 -0.049 0.016"/>
+      <freejoint name="bin_jnt"/>
+      <geom class="bin_wall" size="0.061 0.061 0.002" pos="0 0 0.002"/>
+      <geom class="bin_wall" size="0.002 0.061 0.016" pos="0.059 0 0.016"/>
+      <geom class="bin_wall" size="0.002 0.061 0.016" pos="-0.059 0 0.016"/>
+      <geom class="bin_wall" size="0.061 0.002 0.016" pos="0 0.059 0.016"/>
+      <geom class="bin_wall" size="0.061 0.002 0.016" pos="0 -0.059 0.016"/>
     </body>
 
     <!-- Visual flat zone pads (moved offscreen when inactive) -->

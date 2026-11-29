@@ -128,13 +128,13 @@ class SO101BenchEnv:
         m.cam_pos[self.wrist_cam_id] = self.cam_pos0[self.wrist_cam_id] + w_pos
         m.cam_quat[self.wrist_cam_id] = _quat_mul(self.cam_quat0[self.wrist_cam_id], _euler_to_quat(*w_rpy))
         self.applied_top_cam_jitter = {"pos_m": t_pos.tolist(), "rpy_deg": np.rad2deg(t_rpy).tolist()}
-        for cn in ("cube_red", "cube_blue", "cube_yellow"):
+        for cn in ("cube_red", "cube_blue", "cube_yellow", "bin"):
             self._hide_body(cn, free=True)
-        for sn in ("bin", "zone_red", "zone_blue", "zone_sweep"):
+        for sn in ("zone_red", "zone_blue", "zone_sweep"):
             self._hide_body(sn, free=False)
         self.touching_spawn = False
         if self.task == "so101_pick_place":
-            m.body_pos[m.body("bin").id] = np.array([rng.uniform(0.20, 0.25), rng.uniform(0.10, 0.14), 0.0])
+            self._set_free_pose("bin", np.array([rng.uniform(0.20, 0.25), rng.uniform(0.10, 0.14)]), 0.0, z=0.0)
             self._set_free_pose("cube_red", np.array([rng.uniform(0.18, 0.27), rng.uniform(-0.12, 0.00)]), float(rng.uniform(-np.pi/4, np.pi/4)))
         elif self.task == "so101_stack_cubes":
             b_xy = np.array([0.295 if adversarial else rng.uniform(0.19, 0.27), rng.uniform(0.02, 0.11)])

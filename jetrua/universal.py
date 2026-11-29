@@ -699,7 +699,7 @@ class LeRobotAdapter:
         self.workspace_bounds = workspace_bounds
         self._custom_cams = load_camera_calibration(calib_path) if (calib_path and Path(calib_path).exists()) else cameras
         self._sim_env = SO101BenchEnv("so101_pick_place", width=320, height=240)
-        for cn in ("cube_red", "cube_blue", "cube_yellow"):
+        for cn in ("cube_red", "cube_blue", "cube_yellow", "bin"):
             self._sim_env._hide_body(cn, free=True)
         mujoco.mj_forward(self._sim_env.model, self._sim_env.data)
         w_off = (
@@ -759,7 +759,7 @@ class LeRobotAdapter:
             "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
         )
         dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
-        eyes.resolve_step_boxes(dag)
+        eyes.resolve_step_boxes(dag, obbs)
         if not dag.get("steps") and not is_noop_instruction(instruction):
             dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
         replan_cb = None
@@ -769,7 +769,7 @@ class LeRobotAdapter:
                 o_now = eyes.extract_top_obbs(t_now) if bool(np.any(t_now > 0)) else []
                 j_now, oj_now = eyes.build_turn0_packet(t_now, w_now, o_now)
                 d2, _, _ = br.compile_dag(f"{instruction} (retry after miss)", j_now, oj_now, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
-                return eyes.resolve_step_boxes(d2)
+                return eyes.resolve_step_boxes(d2, o_now)
             replan_cb = _replan
         if dag.get("steps"):
             res = self._spine.execute_dag(dag, eyes=(eyes if (obbs or any("box_2d" in s for s in dag["steps"])) else None), priors=br.priors["active"], replan_fn=replan_cb)
@@ -822,7 +822,7 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
     obbs = eyes.extract_top_obbs(top_rgb)
     jpg, oj = eyes.build_turn0_packet(top_rgb, wrist_rgb, obbs)
     dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
-    eyes.resolve_step_boxes(dag)
+    eyes.resolve_step_boxes(dag, obbs)
     calls = _vlm_calls(br)
     if is_noop_instruction(instruction):
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} noop_instruction")
@@ -951,7 +951,7 @@ class Harness:
             obbs = eyes.extract_top_obbs(obs["top_rgb"])
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
-            eyes.resolve_step_boxes(dag)
+            eyes.resolve_step_boxes(dag, obbs)
             if not dag.get("steps") and not is_noop_instruction(instruction):
                 dag = mock_neon_plan(instruction, oj, self.brain.priors["active"])
             res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"])

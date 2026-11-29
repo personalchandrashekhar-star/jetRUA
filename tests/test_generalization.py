@@ -259,11 +259,8 @@ def test_non_cube_physics_rotated_bar_tall_cylinder_and_concave_lblock() -> None
             # Hide all standard cubes & bins so ONLY the unseen non-HSV shape sits on the desk
             for nm in ("cube_red", "cube_blue", "cube_yellow"):
                 env._hide_body(nm, free=True)
-            for nm in ("bin_green", "zone_red", "zone_blue", "zone_green"):
-                try:
-                    env.model.body_pos[env.model.body(nm).id] = [-4.0, -4.0, -1.0]
-                except Exception:
-                    pass
+            for nm in ("zone_red", "zone_blue", "zone_sweep"):
+                env.model.body_pos[env.model.body(nm).id] = [-4.0, -4.0, -1.0]
             q_home = np.deg2rad(HOME_DEG)
             env.data.qpos[env.qadr], env.data.ctrl[env.act_ids] = q_home, q_home
             for _ in range(30):
@@ -290,3 +287,83 @@ def test_non_cube_physics_rotated_bar_tall_cylinder_and_concave_lblock() -> None
     for shp in ("bar", "cylinder", "lblock"):
         ok, disp = _run_custom_shape(shp)
         assert ok, f"Non-cube physics grasp/place failed on {shp} (disp={disp:.3f}m)"
+
+
+def test_pick_up_green_tray_and_hold_mid_air_ignores_dark_block() -> None:
+    """Exact reproduction of user test: 'pick up green tray and hold mid air' must lift the green tray by its rim and never touch the dark block."""
+    import mujoco
+    from jetrua.mock_oracle import mock_neon_plan
+    from reflex import parse_and_clamp_dag
+    from reflex.sim_bench import ASSETS_DIR, HOME_DEG, JOINTS
+
+    scene = mujoco.MjSpec.from_file(str(ASSETS_DIR / "tabletop.xml"))
+    arm = mujoco.MjSpec.from_file(str(ASSETS_DIR / "so101.xml"))
+    for name in ("timestep", "integrator", "cone", "iterations", "ls_iterations", "impratio"):
+        setattr(scene.option, name, getattr(arm.option, name))
+    scene.attach(arm, site="so101_mount", prefix="")
+    rb = scene.worldbody.add_body(name="dark_block", pos=[0.225, -0.050, 0.020])
+    rb.add_freejoint(name="dark_block_jnt")
+    rg = rb.add_geom(name="dark_block_g", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.038, 0.011, 0.017], mass=0.028, rgba=[0.26, 0.21, 0.24, 1.0])
+    rg.condim, rg.friction = 6, [1.8, 0.04, 0.005]
+
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        env.renderer.close()
+        env.model = scene.compile()
+        env.substeps = max(1, round(0.02 / env.model.opt.timestep))
+        env.model.opt.timestep = 0.02 / env.substeps
+        env.data = mujoco.MjData(env.model)
+        env.renderer = mujoco.Renderer(env.model, 240, 320)
+        env.qadr = np.array([env.model.joint(n).qposadr[0] for n in JOINTS], dtype=int)
+        env.vadr = np.array([env.model.joint(n).dofadr[0] for n in JOINTS], dtype=int)
+        env.act_ids = np.array([env.model.actuator(n).id for n in JOINTS], dtype=int)
+        env.cam_pos0, env.cam_quat0 = env.model.cam_pos.copy(), env.model.cam_quat.copy()
+        for nm in ("cube_red", "cube_blue", "cube_yellow"):
+            env._hide_body(nm, free=True)
+        for zn in ("zone_red", "zone_blue", "zone_sweep"):
+            env._hide_body(zn, free=False)
+        env._set_free_pose("bin", np.array([0.225, 0.125]), 0.0, z=0.0)
+        q_home = np.deg2rad(HOME_DEG)
+        env.data.qpos[env.qadr], env.data.ctrl[env.act_ids] = q_home, q_home
+        for _ in range(25):
+            mujoco.mj_step(env.model, env.data, nstep=env.substeps)
+
+        block_bid, bin_bid = env.model.body("dark_block").id, env.model.body("bin").id
+        p_block0 = env.data.xpos[block_bid].copy()
+
+        obs = env.observe()
+        eyes = Eyes(env.nominal_cameras())
+        obbs = eyes.extract_top_obbs(obs["top_rgb"])
+        _, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
+
+        # Verify Run 1 fix: resolve_step_boxes preserves exact OBB xyz instead of clobbering with coarse box_2d
+        fg_obb = next(o for o in obbs if o["kind"] == "object")
+        run1_dag = parse_and_clamp_dag({
+            "task": "pick rectangle and place it vertically on the table",
+            "steps": [
+                {"op": "pick", "target": "object", "xyz": list(fg_obb["xyz"]), "box_2d": [428, 531, 572, 606], "yaw": fg_obb["yaw"], "parallax": True},
+                {"op": "place", "target": "table", "xyz": [0.23, -0.06, 0.055], "pitch_deg": -35, "height_m": 0.055, "yaw": 0.0},
+            ],
+        }, obbs=oj)
+        eyes.resolve_step_boxes(run1_dag, obbs)
+        assert run1_dag["steps"][0]["xyz"][:2] == fg_obb["xyz"][:2]
+
+        # Verify Run 2 verbatim VLM JSON (box_2d on front rim + yaw=0 + parallax=true) snaps perpendicular to rim & lifts tray!
+        run2_vlm = parse_and_clamp_dag({
+            "task": "pick up green tray and hold mid air",
+            "steps": [
+                {"op": "pick", "target": "bin", "xyz": [0.2187, 0.068, 0.0175], "box_2d": [608, 297, 628, 435], "yaw": 0.0, "parallax": True},
+                {"op": "move", "target": "bin", "xyz": [0.2187, 0.1332, 0.14], "height_m": 0.14},
+            ],
+        }, obbs=oj)
+        eyes.resolve_step_boxes(run2_vlm, obbs)
+        assert run2_vlm["steps"][0]["parallax"] is False and run2_vlm["steps"][0]["wrap_mod90"] is False
+
+        spine = Spine(env)
+        spine.execute_dag(run2_vlm, eyes=eyes)
+        p_block1 = env.data.xpos[block_bid].copy()
+        p_bin1 = env.data.xpos[bin_bid].copy()
+        assert float(np.linalg.norm(p_block1[:2] - p_block0[:2])) < 0.005, f"Dark block was touched! {p_block0} -> {p_block1}"
+        assert float(p_bin1[2]) > 0.065, f"Green tray was not lifted & held mid-air on VLM Run 2 DAG! z={p_bin1[2]:.4f}"
+    finally:
+        env.close()

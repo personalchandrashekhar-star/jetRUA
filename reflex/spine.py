@@ -231,11 +231,14 @@ class Spine:
             if max_jump is None or float(np.linalg.norm(cand[:2] - xyz[:2])) < max_jump: xyz = cand
             self.move_tcp(np.array([max(0.115, xyz[0]), xyz[1], max(xyz[2] + 0.065, 0.09)]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=wrap_mod90)
         z_grasp = float(np.clip(xyz[2], 0.016, 0.12))
+        thin_rim = str(target_hint or "") in ("bin", "tray", "green_tray")
+        jaw_off_m = 0.0 if thin_rim else self.cfg.open_jaw_offset_m
+        stall_req = (0.0004 if self.cfg.is_linear_jaw else 0.08) if thin_rim else self.cfg.stall_delta
         def _descend_grasp(p_xyz: np.ndarray, dz_hi: float) -> tuple[bool, float]:
             y_use = (np.pi / 2 if (p_xyz[0] < 0.165 and abs(yaw) > 0.6) else (0.0 if p_xyz[0] < 0.165 else yaw)) if wrap_mod90 else yaw
             wrap = wrap_mod90 and (p_xyz[0] >= 0.165 or y_use == 0.0)
             q_pre, _ = self.solve_ik(p_xyz, y_use, pitch=pitch, wrap_mod90=wrap)
-            g_xy = p_xyz[:2] - self.cfg.open_jaw_offset_m * self.fk_tcp(np.append(q_pre, self.jaw_lo))[1][:2, self.cfg.jaw_axis]
+            g_xy = p_xyz[:2] - jaw_off_m * self.fk_tcp(np.append(q_pre, self.jaw_lo))[1][:2, self.cfg.jaw_axis]
             g_xy[0] = max(0.115, float(g_xy[0]))
             if dz_hi == 0.065:
                 dr = self.dryrun_waypoints([self.solve_ik(np.array([g_xy[0], g_xy[1], z_grasp + d]), y_use, pitch=pitch, q_seed=q_pre, wrap_mod90=wrap)[0] for d in (0.065, 0.0)], substeps=6)
@@ -243,9 +246,9 @@ class Spine:
             for dz, sp in ((dz_hi, None), (0.030, 0.11), (0.0, 0.08)):
                 self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp, wrap_mod90=wrap, pitch=pitch)
             _, stalled = self.grasp_until_stall()
-            if self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta):
+            if self.jaw_value() > (self.cfg.jaw_min + stall_req):
                 self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14, wrap_mod90=wrap, pitch=pitch)
-                return self.jaw_value() > (self.cfg.jaw_min + self.cfg.stall_delta), stalled
+                return self.jaw_value() > (self.cfg.jaw_min + stall_req), stalled
             # Missed grasp: open jaw in place and hover just 5.5 cm directly above target for fast in-place retry
             self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.055]), y_use, jaw_val=self.cfg.jaw_max, speed=0.14, wrap_mod90=wrap, pitch=pitch)
             return False, stalled
@@ -275,21 +278,22 @@ class Spine:
         self.grasp_history.append({"held": bool(held), "stalled": float(stalled), "triangulated": triangulated, "raw_xy": raw_xy.tolist(), "fk_xy": [float(xyz[0]), float(xyz[1])], "tcp_z": float(fk_pos[2])})
         return bool(held), xyz
 
-    def place(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, stack_align: bool = False, target_hint: str | None = None) -> None:
+    def place(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, stack_align: bool = False,
+              target_hint: str | None = None, pitch: float | None = None, wrap_mod90: bool = True) -> None:
         xyz = np.asarray(xyz, dtype=np.float64).copy()
-        self.move_tcp(np.array([xyz[0], xyz[1], max(xyz[2] + 0.085, 0.12)]), yaw, jaw_val=self.cfg.jaw_min)
+        self.move_tcp(np.array([xyz[0], xyz[1], max(xyz[2] + 0.085, 0.12)]), yaw, jaw_val=self.cfg.jaw_min, pitch=pitch, wrap_mod90=wrap_mod90)
         if stack_align and eyes is not None:
             self.move_tcp(np.array([max(0.14, xyz[0]), float(np.clip(xyz[1] + 0.050, -0.14, 0.15)), 0.145]), 0.0, jaw_val=self.cfg.jaw_min)
             if (b := eyes.locate_in_wrist(self, target_hint or "blue", approx_z=0.024)) is not None and np.linalg.norm(b[:2] - xyz[:2]) < 0.065:
                 xyz[0], xyz[1] = b[0], b[1]
         z_drop = float(np.clip(xyz[2] + (0.012 if stack_align else 0.0), 0.022, 0.10))
         for z_wp in (0.105, 0.080, z_drop):
-            if z_wp >= z_drop: self.move_tcp(np.array([xyz[0], xyz[1], z_wp]), yaw, jaw_val=self.cfg.jaw_min, speed=0.07)
+            if z_wp >= z_drop: self.move_tcp(np.array([xyz[0], xyz[1], z_wp]), yaw, jaw_val=self.cfg.jaw_min, speed=0.07, pitch=pitch, wrap_mod90=wrap_mod90)
         q_arm, j_start = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_value()
         j_rel = min(self.cfg.jaw_max, j_start + (0.015 if self.cfg.is_linear_jaw else 14.0))
         for t in range(1, 15):
             self.env.step_ctrl(np.append(q_arm, self.jaw_to_ctrl(j_start + (j_rel - j_start) * min(t / 10, 1.0))))
-        self.move_tcp(np.array([xyz[0], xyz[1], 0.115]), yaw, jaw_val=self.cfg.jaw_max)
+        self.move_tcp(np.array([xyz[0], xyz[1], 0.115]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=wrap_mod90)
 
     def _closed_off(self, xy: np.ndarray, yaw: float) -> np.ndarray:
         q_sw, _ = self.solve_ik(np.array([xy[0], xy[1], 0.020]), yaw)
@@ -385,22 +389,27 @@ class Spine:
     def execute_dag(self, dag: dict[str, Any], eyes: Any = None, priors: dict[str, Any] | None = None, replan_fn: Any = None) -> dict[str, Any]:
         p = priors or {}; self.cruise_speed, p_mode = float(p.get("cruise_speed_mps", 0.15)), str(p.get("parallax_mode", "two_stop"))
         self.grasp_history.clear(); ep_cam_delta, misses, goals, sweeps, last_pick = np.zeros(2), 0, [], [], (None, True)
+        carrying, carry_yaw, carry_w90 = False, 0.0, True
         for st in dag.get("steps", []):
             op, raw_xyz = st.get("op"), np.asarray(st.get("xyz", [0.22, 0.0, 0.018]), dtype=np.float64); xyz = raw_xyz.copy()
             if not st.get("world_frame", False) and not (op == "pick" and st.get("parallax", True)): xyz[:2] += ep_cam_delta
-            yaw, tgt = float(st.get("yaw", 0.0)), st.get("target")
+            keep_carry_yaw = carrying and (not carry_w90) and op in ("move", "place") and float(st.get("yaw", 0.0)) == 0.0 and st.get("pitch_deg") is None
+            yaw = carry_yaw if keep_carry_yaw else (float(st["yaw"]) if "yaw" in st else (carry_yaw if carrying else 0.0))
+            tgt = st.get("target")
             pitch = None if st.get("pitch_deg") is None else float(np.deg2rad(float(st["pitch_deg"])))
-            wrap90 = bool(st.get("wrap_mod90", pitch is None and str(tgt or "") in ("red", "blue", "yellow", "")))
+            wrap90 = False if keep_carry_yaw else bool(st.get("wrap_mod90", pitch is None and (op == "place" or str(tgt or "") in ("red", "blue", "yellow", ""))))
             if op == "pick":
-                held, ref_xyz = self.pick(xyz, yaw, eyes=eyes, target_hint=tgt, parallax=bool(st.get("parallax", True)), parallax_mode=p_mode, pitch=pitch, wrap_mod90=wrap90)
-                last_pick = (tgt, held)
+                m_jump = float(st.get("max_jump", 0.035 if "box_2d" in st else 0.055))
+                held, ref_xyz = self.pick(xyz, yaw, eyes=eyes, target_hint=tgt, parallax=bool(st.get("parallax", True)), parallax_mode=p_mode, max_jump=m_jump, pitch=pitch, wrap_mod90=wrap90)
+                last_pick, carrying, carry_yaw, carry_w90 = (tgt, held), bool(held), yaw, wrap90
                 if held and float(np.linalg.norm(ref_xyz[:2] - raw_xyz[:2])) < 0.085: ep_cam_delta = ref_xyz[:2] - raw_xyz[:2]
                 elif not held: misses += 1
             elif op == "place":
-                ptgt, pheld = last_pick; last_pick = (None, True)
+                ptgt, pheld = last_pick; last_pick, carrying = (None, True), False
                 align_col = str(st.get("align_target") or (tgt if tgt in ("red", "blue", "yellow") else "blue"))
-                if pheld: self.place(xyz, yaw, eyes=eyes, stack_align=bool(st.get("stack_align", False)), target_hint=align_col)
-                if ptgt: goals.append((ptgt, st, pheld))
+                if pheld: self.place(xyz, yaw, eyes=eyes, stack_align=bool(st.get("stack_align", False)), target_hint=align_col, pitch=pitch, wrap_mod90=wrap90)
+                if ptgt and (not pheld or st.get("stack_align") or str(tgt or "") in ("bin", "zone_red", "zone_blue")):
+                    goals.append((ptgt, st, pheld))
             elif op == "sweep":
                 goal = np.asarray(st.get("goal_xyz", [0.24, 0.12, 0.018]), dtype=np.float64).copy(); goal[:2] += ep_cam_delta
                 self.sweep(xyz, goal, eyes=eyes, target_hint=tgt, shift_goal=bool(np.allclose(ep_cam_delta, 0.0))); sweeps.append(tgt or "yellow")
@@ -414,10 +423,13 @@ class Spine:
                 goal = np.asarray(st.get("goal_xyz") or [xyz[0] + float((st.get("dir_xy") or [-0.06, 0.0])[0]), xyz[1] + float((st.get("dir_xy") or [-0.06, 0.0])[1]), xyz[2]], dtype=np.float64)
                 if not self.pull(xyz, goal, yaw=yaw, pitch=pitch): misses += 1
             elif op == "move":
-                self.move_tcp(xyz, yaw, jaw_val=st.get("jaw_val"), pitch=pitch, wrap_mod90=wrap90)
+                jv = st.get("jaw_val", self.cfg.jaw_min if carrying else None)
+                self.move_tcp(xyz, yaw, jaw_val=jv, pitch=pitch, wrap_mod90=wrap90)
             elif op == "inspect":
                 self.move_tcp(np.array([xyz[0], xyz[1], max(xyz[2] + 0.08, 0.13)]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=False)
-        if eyes is not None and (goals or sweeps): misses += self._verify_recover(goals, sweeps, eyes, ep_cam_delta, p_mode)
+        is_bench_task = str(dag.get("task") or "") in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep")
+        if eyes is not None and (is_bench_task or any(str(s.get("target") or "") == "bin" and s.get("op") == "place" for s in dag.get("steps", []))) and (goals or sweeps):
+            misses += self._verify_recover(goals, sweeps, eyes, ep_cam_delta, p_mode)
         if misses > 0 and callable(replan_fn):
             new_dag = replan_fn(self.env.observe(), misses)
             if isinstance(new_dag, dict) and new_dag.get("steps"):
