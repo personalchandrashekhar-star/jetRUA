@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,30 @@ PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "local": ("qwen2.5:3b", "http://localhost:11434/v1/chat/completions"),
     "ultra": ("gemini-2.5-flash", "gemini-cli://stream-json"),
 }
+
+CANONICAL_HOSTS: dict[str, frozenset[str]] = {
+    "anthropic": frozenset({"api.anthropic.com"}),
+    "openrouter": frozenset({"openrouter.ai"}),
+    "openai": frozenset({"api.openai.com"}),
+    "gemini": frozenset({"generativelanguage.googleapis.com"}),
+    "local": frozenset({"localhost", "127.0.0.1", "::1"}),
+}
+
+
+def validate_endpoint_url(provider: str, url: str) -> str:
+    """Ensure API credentials never flow to untrusted or mismatched hosts."""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    allowed = CANONICAL_HOSTS.get(provider)
+    if provider in ("anthropic", "openrouter", "openai", "gemini"):
+        if parsed.scheme != "https" or not allowed or host not in allowed:
+            raise ValueError(f"Refusing to send {provider} credentials to non-canonical URL: {url}")
+    elif provider == "local":
+        if parsed.scheme not in ("http", "https") or not host:
+            raise ValueError(f"Invalid local LLM endpoint URL: {url}")
+        if host not in CANONICAL_HOSTS["local"] and parsed.scheme != "https":
+            raise ValueError(f"Remote custom LLM endpoint must use https:// (got {url})")
+    return url
 
 
 def load_dotenv(path: Path = ENV_PATH) -> dict[str, str]:
@@ -120,26 +145,33 @@ def call_configured_llm(
     b64 = base64.b64encode(jpg_bytes).decode() if jpg_bytes else ""
 
     if prov == "gemini":
+        gem_key = os.environ.get("GEMINI_API_KEY") or key
+        gem_base = validate_endpoint_url("gemini", PROVIDER_DEFAULTS["gemini"][1])
         parts: list[dict[str, Any]] = ([{"inline_data": {"mime_type": "image/jpeg", "data": b64}}] if b64 else []) + [{"text": user_prompt}]
         body = json.dumps({
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"parts": parts}],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 260, "responseMimeType": "application/json"},
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 512, "responseMimeType": "application/json"},
         }).encode()
-        req = urllib.request.Request(f"{base_url}/{mdl}:generateContent?key={key}", data=body, headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(
+            f"{gem_base}/{urllib.parse.quote(mdl, safe='-._')}:generateContent",
+            data=body,
+            headers={"Content-Type": "application/json", "x-goog-api-key": gem_key},
+        )
         with urllib.request.urlopen(req, timeout=12.0) as r:
             res = json.loads(r.read().decode())
         txt = res["candidates"][0]["content"]["parts"][0]["text"]
         tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 680) or 680)
-        return txt, tok, {"provider": prov, "model": mdl, "source": f"{prov}-api"}
+        return txt, tok, {"provider": prov, "model": mdl, "source": "gemini-api"}
 
     if prov == "anthropic":
+        ant_url = validate_endpoint_url("anthropic", PROVIDER_DEFAULTS["anthropic"][1])
         content: list[dict[str, Any]] = (
             [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}] if b64 else []
         ) + [{"type": "text", "text": user_prompt}]
-        body = json.dumps({"model": mdl, "max_tokens": 300, "temperature": 0.0, "system": system_prompt,
+        body = json.dumps({"model": mdl, "max_tokens": 512, "temperature": 0.0, "system": system_prompt,
                            "messages": [{"role": "user", "content": content}]}).encode()
-        req = urllib.request.Request(base_url, data=body, headers={
+        req = urllib.request.Request(ant_url, data=body, headers={
             "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01",
         })
         with urllib.request.urlopen(req, timeout=12.0) as r:
@@ -150,17 +182,18 @@ def call_configured_llm(
         return txt, tok, {"provider": prov, "model": mdl, "source": "anthropic-api"}
 
     # OpenAI / OpenRouter / Local Ollama / vLLM
+    checked_url = validate_endpoint_url(prov, PROVIDER_DEFAULTS[prov][1] if prov in ("openai", "openrouter") else base_url)
     msg_parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
     if b64:
         msg_parts.insert(0, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
     headers = {"Content-Type": "application/json"}
-    if key not in ("local", "ollama"):
+    if prov in ("openai", "openrouter") or (prov == "local" and key not in ("local", "ollama") and not key.startswith(("AIza", "sk-ant-"))):
         headers["Authorization"] = f"Bearer {key}"
     body = json.dumps({
-        "model": mdl, "temperature": 0.0, "max_tokens": 280,
+        "model": mdl, "temperature": 0.0, "max_tokens": 512,
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": msg_parts}],
     }).encode()
-    req = urllib.request.Request(base_url, data=body, headers=headers)
+    req = urllib.request.Request(checked_url, data=body, headers=headers)
     with urllib.request.urlopen(req, timeout=15.0) as r:
         res = json.loads(r.read().decode())
     txt = res["choices"][0]["message"]["content"]

@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import jetrua
-from jetrua.llm import connect, detect_provider
+from jetrua.llm import connect, detect_provider, validate_endpoint_url
 from jetrua.mcp_server import close_state, handle_rpc
 from jetrua.universal import ROBOT_SPECS, RebotArena, load_robot_spec
 
@@ -33,6 +33,15 @@ def test_one_paste_llm_autodetect(tmp_path: Path) -> None:
     assert res["ok"] is True and res["provider"] == "anthropic"
     assert (tmp_path / ".env").exists()
 
+    # Canonical endpoint allowlist prevents credential exfiltration to arbitrary hosts
+    assert validate_endpoint_url("gemini", "https://generativelanguage.googleapis.com/v1beta/models").startswith("https://")
+    for bad_prov, bad_url in (("gemini", "https://evil.example.com"), ("anthropic", "http://api.anthropic.com/v1/messages"), ("local", "http://evil.example.com/v1")):
+        try:
+            validate_endpoint_url(bad_prov, bad_url)
+            assert False, f"Expected ValueError for {(bad_prov, bad_url)}"
+        except ValueError:
+            pass
+
 
 def test_mcp_stdio_rpc_roundtrip() -> None:
     init = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -40,6 +49,10 @@ def test_mcp_stdio_rpc_roundtrip() -> None:
     tools = handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     names = {t["name"] for t in tools["result"]["tools"]}
     assert {"jetrua_info", "jetrua_connect_llm", "jetrua_load_robot", "jetrua_run_task"} <= names
+    for t in tools["result"]["tools"]:
+        ann = t.get("annotations") or {}
+        assert {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"} <= set(ann)
+        assert all(isinstance(ann[k], bool) for k in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"))
     info = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "jetrua_info", "arguments": {}}})
     parsed = json.loads(info["result"]["content"][0]["text"])
     assert "robots" in parsed and parsed["ram_mb"] < 1000.0

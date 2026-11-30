@@ -14,18 +14,24 @@ from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
 from reflex.spine import Spine
 
+def _ann(ro: bool, destr: bool = False, idem: bool = True, ow: bool = False) -> dict[str, bool]:
+    return {"readOnlyHint": ro, "destructiveHint": destr, "idempotentHint": idem, "openWorldHint": ow}
+
+
 TOOLS = [
     {"name": "jetrua_info", "description": "Inspect jetRUA runtime, active 1-paste LLM, memory, and supported embodiments.",
-     "inputSchema": {"type": "object", "properties": {}}},
+     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {}}},
     {"name": "jetrua_connect_llm", "description": "Configure Anthropic/OpenAI/Gemini/OpenRouter/Ollama/Ultra from ONE pasted key or URL.",
+     "annotations": _ann(False, destr=False, idem=True, ow=False),
      "inputSchema": {"type": "object", "properties": {"key_or_url": {"type": "string"}, "model": {"type": "string"}}, "required": ["key_or_url"]}},
-    {"name": "jetrua_load_robot", "description": "Load bimanual_yam, so101, or any .xml/.urdf/.usd robot articulation.",
-     "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}},
+    {"name": "jetrua_load_robot", "description": "Load bimanual_yam, so101, rebot, or any .xml/.urdf/.usd robot articulation.",
+     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}},
     {"name": "jetrua_observe", "description": "Capture overhead/wrist cameras and oriented bounding boxes (OBBs) from SO-101.",
-     "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "seed": {"type": "integer"}}}},
+     "annotations": _ann(True, idem=False), "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "seed": {"type": "integer"}}}},
     {"name": "jetrua_dryrun_12ms", "description": "Run dual-MjData d_sandbox IK + tabletop collision preflight check for [x,y,z].",
-     "inputSchema": {"type": "object", "properties": {"xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}}, "required": ["xyz"]}},
-    {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, YAM, or custom USD/MJCF.",
+     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}}, "required": ["xyz"]}},
+    {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, reBot, YAM, or custom USD/MJCF.",
+     "annotations": _ann(False, destr=True, idem=False, ow=True),
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "instruction": {"type": "string"}, "seed": {"type": "integer"}}, "required": ["robot"]}},
 ]
 
@@ -80,10 +86,11 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                 xyz, yaw = np.asarray(args["xyz"], dtype=np.float64), float(args.get("yaw", 0.0))
                 q_hi, _ = sp.solve_ik(xyz + np.array([0.0, 0.0, 0.065]), yaw)
                 q, err = sp.solve_ik(xyz, yaw)
-                safe_table = sp._preflight_12ms(q, sp.jaw_lo)
+                safe_table, col_reason = sp._preflight_detail(q, sp.jaw_lo)
                 dr = sp.dryrun_waypoints([np.append(q_hi, sp.jaw_lo), np.append(q, sp.jaw_lo)])
                 payload = {"reachable": bool(safe_table and dr["safe"] and err < 0.01), "safe_above_table": safe_table,
-                           "ik_err_mm": round(err * 1000.0, 2), "safe": dr["safe"], "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
+                           "collision": None if safe_table else col_reason, "ik_err_mm": round(err * 1000.0, 2),
+                           "safe": dr["safe"], "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
             finally:
                 env.close()
                 _trim_ram()
