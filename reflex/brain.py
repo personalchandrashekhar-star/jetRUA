@@ -8,11 +8,12 @@ import numpy as np
 
 REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-2.5-flash")
 REFLEX_WATCHDOG_MODEL = os.environ.get("REFLEX_WATCHDOG_MODEL", "gemini-2.5-flash")
-VALID_OPS = ("singulate", "pick", "place", "sweep", "push", "pull", "move", "inspect")
+VALID_OPS = ("singulate", "pick", "place", "sweep", "push", "pull", "move", "inspect", "pose")
 
 NEON_SYSTEM_PROMPT = (
-    "You are jetRUA Turn-0 robot planner. Do NOT call any tools. Reply ONLY minified JSON "
-    '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"jaw_val":deg,"height_m":m,"parallax":bool,"wrap_mod90":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]}. '
+    "You are jetRUA Turn-0 robot planner. Do NOT call any tools. Reply ONLY minified JSON: either "
+    '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect|pose","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"jaw_val":deg,"height_m":m,"parallax":bool,"wrap_mod90":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]} '
+    'OR {"task":str,"code":"..."} (Python using robo.find/pose/grasp/open_jaw/pick/place/push/pull/escalate) when if/else recovery, arithmetic offsets, or raw 6-DoF pose(xyz,yaw,pitch_deg,jaw) control is needed. '
     "Match exact object colors/types requested in task (never swap red/blue or grab a block when asked for the green tray/bin!). "
     "To pick the tray/bin itself, emit op=pick,target='bin' (auto-grasps thin rim wall); if asked to hold/keep in mid-air, omit place and append op=move,xyz=[x,y,0.165],jaw_val=6.0. "
     "For objects not in obbs, emit box_2d (0-1000) and optional height_m/pitch_deg (-35 for side-grasp). "
@@ -134,18 +135,31 @@ def parse_and_clamp_dag(
     elif isinstance(raw, list):
         data = {"task": task_fallback, "steps": copy.deepcopy(raw)}
     else:
-        txt = re.sub(r"```(?:json)?|```", "", str(raw)).strip()
-        start = txt.find("{")
-        txt = re.sub(r",\s*([}\]])", r"\1", txt[start:] if start >= 0 else "{}")
-        data = None
-        for suffix in ("", "]}", "}]}", "\"}]}", "\"]}"):
-            try:
-                data = json.loads(txt + suffix)
-                break
-            except Exception:
-                pass
-        if not isinstance(data, dict):
-            data = {"task": task_fallback, "steps": []}
+        raw_s = str(raw)
+        py_m = re.search(r"```(?:python|py)\s*\n(.*?)```", raw_s, re.DOTALL | re.IGNORECASE)
+        if py_m and not re.search(r"```json\s*\n", raw_s, re.IGNORECASE) and not raw_s.lstrip().startswith("{"):
+            data = {"task": task_fallback, "code": py_m.group(1).strip(), "steps": []}
+        else:
+            txt = re.sub(r"```(?:json)?|```", "", raw_s).strip()
+            start = txt.find("{")
+            txt = re.sub(r",\s*([}\]])", r"\1", txt[start:] if start >= 0 else "{}")
+            data = None
+            for suffix in ("", "]}", "}]}", "\"}]}", "\"]}"):
+                try:
+                    data = json.loads(txt + suffix)
+                    break
+                except Exception:
+                    pass
+            if not isinstance(data, dict):
+                data = {"task": task_fallback, "steps": []}
+    valid_code = ""
+    if isinstance(data.get("code"), str) and data["code"].strip():
+        from reflex.dsl import validate_policy_ast
+        try:
+            validate_policy_ast(data["code"].strip())
+            valid_code = data["code"].strip()
+        except Exception:
+            valid_code = ""
     obb_list = json.loads(obbs) if isinstance(obbs, str) else (obbs or [])
     id_map = {str(o.get("id")): ("bin" if (o.get("k") or o.get("kind")) == "bin" else (o.get("c") or o.get("color"))) for o in obb_list}
     bin_obb = next((o for o in obb_list if (o.get("k") or o.get("kind")) == "bin"), None)
@@ -197,7 +211,10 @@ def parse_and_clamp_dag(
             g = np.clip(np.asarray(clean["goal_xyz"], dtype=np.float64), ws_lo, ws_hi)
             clean["goal_xyz"] = [round(float(v), 4) for v in g]
         steps_out.append(clean)
-    return {"task": task, "steps": steps_out}
+    out: dict[str, Any] = {"task": task, "steps": steps_out}
+    if valid_code:
+        out["code"] = valid_code
+    return out
 
 
 def load_priors(path: Path) -> dict[str, Any]:

@@ -50,6 +50,7 @@ class Spine:
         self.q_empty_closed = self._calibrate_empty_jaw()
         self.cruise_speed = 0.15
         self.grasp_history: list[dict[str, Any]] = []
+        self.last_receipt: dict[str, Any] = {}
 
     def _sync_sandbox(self, q_all: np.ndarray | None = None) -> None:
         mujoco.mj_resetData(self.m, self.d_sandbox)
@@ -142,15 +143,15 @@ class Spine:
                     return best_q, best_err
         return best_q, best_err
 
-    def _preflight_12ms(self, q_target: np.ndarray, jaw_ctrl: float) -> bool:
+    def _preflight_detail(self, q_target: np.ndarray, jaw_ctrl: float) -> tuple[bool, str]:
         """Check TCP floor, keepout boxes, AND real MuJoCo table/self-collision contacts (`d_sandbox.ncon`)."""
         self._sync_sandbox(np.append(q_target, jaw_ctrl))
         p = self.d_sandbox.site_xpos[self.site_id]
         if float(p[2]) < self.z_floor_m:
-            return False
+            return False, "z_floor"
         for lo, hi in self.keepout_boxes:
             if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
-                return False
+                return False, "keepout"
         mujoco.mj_collision(self.m, self.d_sandbox)
         for ci in range(int(self.d_sandbox.ncon)):
             con = self.d_sandbox.contact[ci]
@@ -160,11 +161,14 @@ class Spine:
                     continue
                 n1, n2 = (self.m.geom(con.geom1).name or ""), (self.m.geom(con.geom2).name or "")
                 if "table" in (n1, n2):
-                    return False
+                    return False, f"collision:{n1 or b1}<->{n2 or b2}"
                 adj = b1 == b2 or int(self.m.body_parentid[b1]) == b2 or int(self.m.body_parentid[b2]) == b1
                 if not adj and self._jaw_bid not in (b1, b2):
-                    return False
-        return True
+                    return False, f"collision:{n1 or b1}<->{n2 or b2}"
+        return True, "ok"
+
+    def _preflight_12ms(self, q_target: np.ndarray, jaw_ctrl: float) -> bool:
+        return self._preflight_detail(q_target, jaw_ctrl)[0]
 
     def dryrun_waypoints(self, q_waypoints: list[np.ndarray], substeps: int = 8) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -180,19 +184,40 @@ class Spine:
         self._sync_sandbox()
         return {"ok": finite, "safe": finite and max_disturb_m < 0.05, "wall_ms": round(wall_ms, 2), "max_disturb_m": round(max_disturb_m, 4)}
 
-    def move_to_joints(self, q_arm: np.ndarray, jaw_val: float, speed: float | None = None) -> None:
+    def move_to_joints(self, q_arm: np.ndarray, jaw_val: float, speed: float | None = None) -> dict[str, Any]:
         spd = self.cruise_speed if speed is None else speed
         if self.max_speed_mps is not None:
             spd = min(spd, self.max_speed_mps)
         q0, jaw_ctrl = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_to_ctrl(jaw_val)
-        if not self._preflight_12ms(q_arm, jaw_ctrl):
-            return
+        ok, reason = self._preflight_detail(q_arm, jaw_ctrl)
+        if not ok:
+            tcp = self.fk_tcp(self.d_real.qpos[self.qadr])[0]
+            self.last_receipt = {"ok": False, "collision": reason, "jaw_deg": round(self.jaw_value(), 2), "tcp_xyz": [round(float(v), 4) for v in tcp]}
+            return self.last_receipt
         p0, p1 = self.fk_tcp(self.d_real.qpos[self.qadr])[0], self.fk_tcp(np.append(q_arm, jaw_ctrl))[0]
         steps = max(8, int(max(float(np.linalg.norm(p1 - p0)) / max(spd, 0.05), float(np.max(np.abs(q_arm - q0))) / (2.2 * max(spd / 0.15, 1.0))) / 0.02))
         for i in range(1, steps + 1):
             self.env.step_ctrl(np.append(q0 + (0.5 - 0.5 * np.cos(np.pi * i / steps)) * (q_arm - q0), jaw_ctrl))
         for _ in range(4):
             self.env.step_ctrl(np.append(q_arm, jaw_ctrl))
+        tcp = self.fk_tcp(self.d_real.qpos[self.qadr])[0]
+        self.last_receipt = {"ok": True, "collision": None, "jaw_deg": round(self.jaw_value(), 2), "tcp_xyz": [round(float(v), 4) for v in tcp]}
+        return self.last_receipt
+
+    def move_pose(
+        self, xyz: list[float] | np.ndarray, yaw: float = 0.0, pitch_deg: float | None = None,
+        jaw: float | None = None, speed: float | None = None, wrap_mod90: bool = False,
+    ) -> dict[str, Any]:
+        """Move TCP to 6-DoF pose and return structured IK, collision, jaw & contact receipt."""
+        pitch = None if pitch_deg is None else float(np.deg2rad(float(pitch_deg)))
+        q_arm, err = self.solve_ik(np.asarray(xyz, dtype=np.float64), float(yaw), pitch=pitch, wrap_mod90=wrap_mod90)
+        rec = self.move_to_joints(q_arm, self.jaw_value() if jaw is None else float(jaw), speed=speed)
+        self.last_receipt = {
+            "ok": bool(rec["ok"] and err <= 0.010), "ik_err_mm": round(float(err) * 1000.0, 2),
+            "collision": rec["collision"], "jaw_deg": rec["jaw_deg"],
+            "held": bool(self.jaw_value() > self.cfg.jaw_min + 0.08), "tcp_xyz": rec["tcp_xyz"],
+        }
+        return self.last_receipt
 
     def move_tcp(self, xyz: np.ndarray, yaw: float = 0.0, jaw_val: float | None = None, speed: float | None = None, wrap_mod90: bool = True, pitch: float | None = None) -> float:
         q_arm, err = self.solve_ik(xyz, yaw, pitch=pitch, wrap_mod90=wrap_mod90)
@@ -390,6 +415,16 @@ class Spine:
         p = priors or {}; self.cruise_speed, p_mode = float(p.get("cruise_speed_mps", 0.15)), str(p.get("parallax_mode", "two_stop"))
         self.grasp_history.clear(); ep_cam_delta, misses, goals, sweeps, last_pick = np.zeros(2), 0, [], [], (None, True)
         carrying, carry_yaw, carry_w90 = False, 0.0, True
+        if dag.get("code"):
+            from reflex.dsl import execute_policy_code
+            res = execute_policy_code(str(dag["code"]), self, eyes=eyes, priors=p)
+            if (res.get("escalated") or res.get("misses", 0) > 0) and callable(replan_fn):
+                obs_now = dict(self.env.observe())
+                obs_now["receipts"], obs_now["escalate_reason"] = res.get("logs", []), res.get("escalate_reason", "")
+                new_dag = replan_fn(obs_now, max(1, int(res.get("misses", 1))))
+                if isinstance(new_dag, dict) and (new_dag.get("steps") or new_dag.get("code")):
+                    return self.execute_dag(new_dag, eyes=eyes, priors=priors, replan_fn=None)
+            return res
         for st in dag.get("steps", []):
             op, raw_xyz = st.get("op"), np.asarray(st.get("xyz", [0.22, 0.0, 0.018]), dtype=np.float64); xyz = raw_xyz.copy()
             if not st.get("world_frame", False) and not (op == "pick" and st.get("parallax", True)): xyz[:2] += ep_cam_delta
@@ -425,6 +460,8 @@ class Spine:
             elif op == "move":
                 jv = st.get("jaw_val", self.cfg.jaw_min if carrying else None)
                 self.move_tcp(xyz, yaw, jaw_val=jv, pitch=pitch, wrap_mod90=wrap90)
+            elif op == "pose":
+                self.move_pose(xyz, yaw=yaw, pitch_deg=st.get("pitch_deg"), jaw=st.get("jaw_val"), speed=st.get("speed"), wrap_mod90=bool(st.get("wrap_mod90", False)))
             elif op == "inspect":
                 self.move_tcp(np.array([xyz[0], xyz[1], max(xyz[2] + 0.08, 0.13)]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=False)
         is_bench_task = str(dag.get("task") or "") in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep")
@@ -432,6 +469,6 @@ class Spine:
             misses += self._verify_recover(goals, sweeps, eyes, ep_cam_delta, p_mode)
         if misses > 0 and callable(replan_fn):
             new_dag = replan_fn(self.env.observe(), misses)
-            if isinstance(new_dag, dict) and new_dag.get("steps"):
+            if isinstance(new_dag, dict) and (new_dag.get("steps") or new_dag.get("code")):
                 return self.execute_dag(new_dag, eyes=eyes, priors=priors, replan_fn=None)
         return {"misses": misses, "grasp_history": list(self.grasp_history), "ep_cam_delta": ep_cam_delta.tolist()}

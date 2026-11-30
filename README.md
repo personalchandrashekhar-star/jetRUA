@@ -17,9 +17,9 @@
 
 ## Why jetRUA
 
-- **Single-call planning, local 50 Hz loop:** Query any cloud or local VLM once at Turn 0 for task primitives and open-vocabulary `box_2d` targets, then run IK and trajectory tracking on CPU with zero runtime VRAM.
+- **Single-call Turn-0 Python (`robo.*`) or JSON DAG, local 50 Hz loop:** Query any VLM once at Turn 0 to emit either AST-sandboxed Python (`robo.find`, `robo.pose`, `robo.grasp`, `if/else` retries) or open-vocabulary `box_2d` steps, waking the VLM a second time only if `robo.escalate()` fires—zero runtime GPU VRAM.
 - **Depth-free wrist parallax & `priors.json`:** Two-height wrist views triangulate object height from RGB alone, while encoder positions at grasp update camera XY offsets across runs.
-- **MuJoCo preflight & in-place recovery:** Planned trajectories are checked for contacts in a local `MjData` twin before dispatch, and missed grasps retry directly above the target instead of resetting to home.
+- **Kinematic receipts & contact preflight:** Every motion checks table/arm collisions in a shadow `MjData` twin and returns structured `{ok, ik_err_mm, collision, jaw_deg, held}` receipts; missed grasps retry in-place above the target.
 - **Native viewer (`jetrua`):** Opens a port-agnostic desktop window that auto-discovers cameras and serial arms, mutes unused streams, re-probes hardware every 30s, and saves trajectories.
 
 ## Quickstart

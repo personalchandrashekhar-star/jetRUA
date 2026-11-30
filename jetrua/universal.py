@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import gc
 import json
+import os
 import re
 import sys
 import time
@@ -760,19 +761,21 @@ class LeRobotAdapter:
         )
         dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
         eyes.resolve_step_boxes(dag, obbs)
-        if not dag.get("steps") and not is_noop_instruction(instruction):
+        if not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
             dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
-        replan_cb = None
-        if self.allow_replan:
+        vlm_calls, extra, replan_cb = _vlm_calls(br), [0, 0], None
+        if self.allow_replan or (os.environ.get("REFLEX_VLM_MODE") != "mock" and vlm_calls > 0):
             def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
                 t_now, w_now = obs_now["top_rgb"], obs_now["wrist_rgb"]
                 o_now = eyes.extract_top_obbs(t_now) if bool(np.any(t_now > 0)) else []
                 j_now, oj_now = eyes.build_turn0_packet(t_now, w_now, o_now)
-                d2, _, _ = br.compile_dag(f"{instruction} (retry after miss)", j_now, oj_now, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
+                rq = f"{instruction} | retry reason={obs_now.get('escalate_reason', 'miss')} receipts={json.dumps(obs_now.get('receipts', []))}"
+                d2, _, tok2 = br.compile_dag(rq, j_now, oj_now, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
+                extra[0] += _vlm_calls(br); extra[1] += tok2
                 return eyes.resolve_step_boxes(d2, o_now)
             replan_cb = _replan
-        if dag.get("steps"):
-            res = self._spine.execute_dag(dag, eyes=(eyes if (obbs or any("box_2d" in s for s in dag["steps"])) else None), priors=br.priors["active"], replan_fn=replan_cb)
+        if dag.get("steps") or dag.get("code"):
+            res = self._spine.execute_dag(dag, eyes=(eyes if (obbs or dag.get("code") or any("box_2d" in s for s in dag["steps"])) else None), priors=br.priors["active"], replan_fn=replan_cb)
         else:
             res = {"misses": 0, "grasp_history": [], "ep_cam_delta": [0.0, 0.0]}
         dispatched = self._bridge.dispatched
@@ -788,7 +791,7 @@ class LeRobotAdapter:
             ok = bool(hw_held) if gh else bool(self.dry_run and dispatched > 0)
             tag = "actions_dispatched_hw_held" if hw_held else "actions_dispatched_unverified_hw"
             details = f"{tag} steps={dispatched} dry_run={self.dry_run}"
-        return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(br), tok, "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
+        return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
 
 
 def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | None = None) -> RunResult:
@@ -952,10 +955,20 @@ class Harness:
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
             eyes.resolve_step_boxes(dag, obbs)
-            if not dag.get("steps") and not is_noop_instruction(instruction):
+            if not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
                 dag = mock_neon_plan(instruction, oj, self.brain.priors["active"])
-            res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"])
+            vlm_calls, extra, replan_cb = _vlm_calls(self.brain), [0, 0], None
+            if os.environ.get("REFLEX_VLM_MODE") != "mock" and vlm_calls > 0:
+                def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
+                    o_now = eyes.extract_top_obbs(obs_now["top_rgb"])
+                    j_now, oj_now = eyes.build_turn0_packet(obs_now["top_rgb"], obs_now["wrist_rgb"], o_now)
+                    rq = f"{instruction} | retry reason={obs_now.get('escalate_reason', 'miss')} receipts={json.dumps(obs_now.get('receipts', []))}"
+                    d2, _, tok2 = self.brain.compile_dag(rq, j_now, oj_now, oracle_fn=mock_neon_plan)
+                    extra[0] += _vlm_calls(self.brain); extra[1] += tok2
+                    return eyes.resolve_step_boxes(d2, o_now)
+                replan_cb = _replan
+            res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"], replan_fn=replan_cb)
             ok, msg = env.check_success()
             self.brain.update_priors_sync(ok, res, obbs)
-            return RunResult(ok, round(env.ctrl_steps * 0.02, 2), _vlm_calls(self.brain), tok, "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], msg)
+            return RunResult(ok, round(env.ctrl_steps * 0.02, 2), vlm_calls + extra[0], tok + extra[1], "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], msg)
         return _run_custom_mujoco(self.backend, instruction, brain=self.brain)

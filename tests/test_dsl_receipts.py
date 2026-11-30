@@ -1,0 +1,143 @@
+"""Tests for Option 1 (AST-sandboxed Turn-0 Python `robo.*` + Turn-1 escalation) & Option 2 (`move_pose` receipts)."""
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from reflex import (
+    Eyes,
+    SO101BenchEnv,
+    Spine,
+    execute_policy_code,
+    parse_and_clamp_dag,
+    validate_policy_ast,
+)
+
+
+def test_ast_security_and_op_budget() -> None:
+    for bad in (
+        "import os\nos.system('echo hi')",
+        "from math import sin",
+        "robo._private()",
+        "().__class__.__subclasses__()",
+        "open('/etc/passwd')",
+        "eval('1+1')",
+        "class Evil: pass",
+    ):
+        with pytest.raises(ValueError):
+            validate_policy_ast(bad)
+
+    dag_bad = parse_and_clamp_dag({"task": "t", "code": "import os", "steps": [{"op": "inspect", "xyz": [0.22, 0.0, 0.1]}]})
+    assert "code" not in dag_bad and len(dag_bad["steps"]) == 1
+
+    dag_fenced = parse_and_clamp_dag('```python\nr = robo.find("red")\n```', task_fallback="custom")
+    assert "code" in dag_fenced and 'robo.find("red")' in dag_fenced["code"]
+
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        env.reset(seed=0)
+        spine = Spine(env)
+        t0 = time.perf_counter()
+        res = execute_policy_code("while True:\n    x = 1", spine, max_ops=64)
+        assert time.perf_counter() - t0 < 1.0
+        assert res["escalated"] is True and "max_ops_exceeded" in res["escalate_reason"]
+    finally:
+        env.close()
+
+
+def test_move_pose_receipts_and_no_privileged_leak() -> None:
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        env.reset(seed=0)
+        spine = Spine(env, z_floor_m=0.02, keepout_boxes=[([0.18, -0.05, 0.0], [0.26, 0.05, 0.20])])
+
+        rec_ko = spine.move_pose([0.22, 0.0, 0.08])
+        assert rec_ko["ok"] is False and rec_ko["collision"] == "keepout" and "ik_err_mm" in rec_ko
+
+        rec_fl = spine.move_pose([0.22, 0.12, 0.005])
+        assert rec_fl["ok"] is False and rec_fl["collision"] == "z_floor"
+
+        rec_ok = spine.move_pose([0.22, 0.12, 0.09], jaw=50.0)
+        assert rec_ok["ok"] is True and rec_ok["collision"] is None and rec_ok["ik_err_mm"] < 10.0
+        assert spine.last_receipt == rec_ok
+
+        # Verify _preflight_detail keeps sandbox free objects parked at <= -5.0 (zero privileged state leak)
+        q_safe, _ = spine.solve_ik(np.array([0.22, 0.12, 0.09]), 0.0)
+        ok, reason = spine._preflight_detail(q_safe, spine.jaw_lo)
+        assert ok is True and reason == "ok"
+        for qa in spine._sandbox_free_qadr:
+            assert float(spine.d_sandbox.qpos[qa]) <= -5.0
+    finally:
+        env.close()
+
+
+def test_turn0_python_policy_and_turn1_escalation_live_mujoco() -> None:
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        env.reset(seed=0)
+        # Align nominal camera with actual reset camera so top-down OBB pose matches cube center without parallax scan
+        cid = env.top_cam_id
+        cams = {**env.nominal_cameras(), "top_pos": env.model.cam_pos[cid].copy(), "top_quat": env.model.cam_quat[cid].copy()}
+        eyes = Eyes(cams)
+        spine = Spine(env)
+
+        code_turn0 = (
+            'c = robo.find("red")\n'
+            'robo.pose([c["xyz"][0], c["xyz"][1], 0.08], yaw=c["yaw"], jaw=58.0, wrap_mod90=True)\n'
+            'robo.pose([c["xyz"][0] - 0.012, c["xyz"][1], 0.0175], yaw=c["yaw"], jaw=58.0, speed=0.09, wrap_mod90=True)\n'
+            'r = robo.grasp()\n'
+            'if r["held"]:\n'
+            '    robo.place("bin")\n'
+            'else:\n'
+            '    robo.escalate("missed_cube")\n'
+        )
+        dag = parse_and_clamp_dag({"task": "custom", "code": code_turn0})
+        assert "code" in dag
+        calls = [0]
+
+        def _replan(_obs_now: dict, _misses: int) -> dict:
+            calls[0] += 1
+            return {}
+
+        res = spine.execute_dag(dag, eyes=eyes, replan_fn=_replan)
+        assert res["escalated"] is False and res["misses"] == 0 and calls[0] == 0
+        ok, msg = env.check_success()
+        assert ok is True, msg
+
+        # Verify robo.escalate fires replan_fn exactly once with receipts + escalate_reason and recovers on Turn 1
+        env.reset(seed=0)
+        replan_seen: list[dict] = []
+
+        def _replan_once(obs_now: dict, misses: int) -> dict:
+            replan_seen.append({"misses": misses, "reason": obs_now.get("escalate_reason"), "receipts": list(obs_now.get("receipts", []))})
+            return {"task": "custom", "code": 'r = robo.pick("red")\nif r["held"]:\n    robo.place("bin")\n'}
+
+        esc_dag = parse_and_clamp_dag({
+            "task": "custom",
+            "code": 'robo.pose([0.22, 0.12, 0.09], jaw=58.0)\nrobo.escalate("missed_rim")\n',
+        })
+        res2 = spine.execute_dag(esc_dag, eyes=eyes, replan_fn=_replan_once)
+        assert len(replan_seen) == 1
+        assert replan_seen[0]["reason"] == "missed_rim"
+        assert any("pose" in line for line in replan_seen[0]["receipts"])
+        assert res2["escalated"] is False
+        ok2, msg2 = env.check_success()
+        assert ok2 is True, msg2
+
+        # Verify replan_fn never loops past 1 retry even if Turn-1 also escalates
+        replan_count = [0]
+        def _replan_escalate(_obs_now: dict, _misses: int) -> dict:
+            replan_count[0] += 1
+            return {"task": "custom", "code": 'robo.escalate("still_stuck")'}
+        res3 = spine.execute_dag(esc_dag, eyes=eyes, replan_fn=_replan_escalate)
+        assert replan_count[0] == 1 and res3["escalated"] is True and res3["escalate_reason"] == "still_stuck"
+    finally:
+        env.close()

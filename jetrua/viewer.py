@@ -338,9 +338,9 @@ class ViewerRuntime:
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
             eyes.resolve_step_boxes(dag, obbs)
-            if not dag.get("steps") and not is_noop_instruction(prompt):
+            if not dag.get("steps") and not dag.get("code") and not is_noop_instruction(prompt):
                 dag = mock_neon_plan(prompt, oj, br.priors["active"])
-            self._log(f"Turn-0 plan: {len(dag.get('steps', []))} step(s) for {task}")
+            self._log(f"Turn-0 plan: {'code' if dag.get('code') else len(dag.get('steps', []))} step(s) for {task}")
 
             orig_step = env.step_ctrl
             stride = [0]
@@ -363,7 +363,15 @@ class ViewerRuntime:
                     self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(o_now["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
 
             env.step_ctrl = _traced_step  # type: ignore[method-assign]
-            res = spine.execute_dag(dag, eyes=eyes, priors=br.priors["active"])
+            from jetrua.universal import _vlm_calls
+            def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
+                o_now = eyes.extract_top_obbs(obs_now["top_rgb"])
+                j_now, oj_now = eyes.build_turn0_packet(obs_now["top_rgb"], obs_now["wrist_rgb"], o_now)
+                rq = f"{prompt} | retry reason={obs_now.get('escalate_reason', 'miss')} receipts={json.dumps(obs_now.get('receipts', []))}"
+                d2, _, _ = br.compile_dag(rq, j_now, oj_now, oracle_fn=mock_neon_plan)
+                return eyes.resolve_step_boxes(d2, o_now)
+            replan_cb = _replan if (os.environ.get("REFLEX_VLM_MODE") != "mock" and _vlm_calls(br) > 0) else None
+            res = spine.execute_dag(dag, eyes=eyes, priors=br.priors["active"], replan_fn=replan_cb)
             o_end = env.observe()
             self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(o_end["top_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
             self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(o_end["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)

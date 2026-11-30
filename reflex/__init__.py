@@ -6,11 +6,16 @@ import json
 import sys
 
 from reflex.brain import Brain, parse_and_clamp_dag
+from reflex.dsl import RoboEscalate, RoboProxy, execute_policy_code, validate_policy_ast
 from reflex.eyes import Eyes
 from reflex.sim_bench import EpisodeMetrics, SO101BenchEnv, TASKS
 from reflex.spine import SO101_CFG, Spine
 
-__all__ = ["Brain", "EpisodeMetrics", "Eyes", "SO101BenchEnv", "SO101_CFG", "Spine", "TASKS", "main", "parse_and_clamp_dag"]
+__all__ = [
+    "Brain", "EpisodeMetrics", "Eyes", "RoboEscalate", "RoboProxy",
+    "SO101BenchEnv", "SO101_CFG", "Spine", "TASKS",
+    "execute_policy_code", "main", "parse_and_clamp_dag", "validate_policy_ast",
+]
 
 
 def main(argv: list[str] | None = None) -> int:
