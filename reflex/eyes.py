@@ -136,13 +136,22 @@ class Eyes:
                 c_mask = np.zeros(mask.shape, dtype=np.uint8); cv2.drawContours(c_mask, [cnt], -1, 255, -1)
                 cv2.drawContours(accepted_mask, [cnt], -1, 255, -1)
                 p80_sat = float(np.percentile(hsv_raw[:, :, 1][c_mask > 0], 80))
-                if color in CUBE_COLORS and area >= a_cube:
-                    hi_sub = cv2.morphologyEx(c_mask & (hsv_raw[:, :, 1] >= 180).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+                box_tmp = cv2.boxPoints(rect)
+                w_d0 = float(np.linalg.norm(self.top_pixel_to_xy(*box_tmp[1]) - self.top_pixel_to_xy(*box_tmp[0])))
+                w_d1 = float(np.linalg.norm(self.top_pixel_to_xy(*box_tmp[2]) - self.top_pixel_to_xy(*box_tmp[1])))
+                max_dim_m = max(w_d0, w_d1)
+                if color in CUBE_COLORS and (area >= a_cube or max_dim_m > 0.062):
+                    hi_sub = cv2.morphologyEx(c_mask & (hsv_raw[:, :, 1] >= 175).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
                     for sc in cv2.findContours(hi_sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
                         sa = float(cv2.contourArea(sc))
                         if a_min <= sa < a_cube:
-                            srect = cv2.minAreaRect(sc); obbs.append(self._mk_obb(str(idx), color, "cube", srect, sa, self.top_pixel_to_xy(*srect[0], z_plane=0.0175))); idx += 1
-                kind = "cube" if (area < a_cube and p80_sat > 85.0) else ("bin" if color == "green" else ("zone" if area >= 950.0 * s_area else "object"))
+                            srect = cv2.minAreaRect(sc)
+                            sb = cv2.boxPoints(srect)
+                            sd = max(float(np.linalg.norm(self.top_pixel_to_xy(*sb[1]) - self.top_pixel_to_xy(*sb[0]))), float(np.linalg.norm(self.top_pixel_to_xy(*sb[2]) - self.top_pixel_to_xy(*sb[1]))))
+                            if sd <= 0.062:
+                                obbs.append(self._mk_obb(str(idx), color, "cube", srect, sa, self.top_pixel_to_xy(*srect[0], z_plane=0.0175))); idx += 1
+                is_cube = area < a_cube and max_dim_m <= 0.062 and p80_sat > 125.0
+                kind = "cube" if is_cube else ("bin" if color == "green" else ("zone" if (area >= 950.0 * s_area or max_dim_m > 0.062) else "object"))
                 if kind == "zone":
                     xy = self.top_pixel_to_xy(*rect[0], z_plane=0.0005)
                 obbs.append(self._mk_obb(str(idx), "object" if kind == "object" else color, kind, rect, area, xy, c_mask=c_mask)); idx += 1
@@ -192,8 +201,77 @@ class Eyes:
             out.append({"id": str(i), "color": str(b.get("color") or lbl), "kind": kind, "uv": [round(u, 1), round(v, 1)], "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175], "yaw": 0.0})
         return out
 
-    def resolve_step_boxes(self, dag: dict[str, Any], obbs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """Project Turn-0 VLM 2D boxes ([ymin,xmin,ymax,xmax] in 0..1000) without clobbering exact OBB rays, and orient bin rim grasps."""
+    def segment_box_2d_grabcut(self, top_rgb: np.ndarray, box_2d: list[float] | tuple[float, ...], z_plane: float = 0.0175) -> dict[str, Any] | None:
+        """Zero-weight 128x128 ROI `cv2.grabCut` silhouette + medial-axis grasp point + minor-axis yaw (~12ms, 0MB VRAM)."""
+        t0 = time.perf_counter()
+        ih, iw = top_rgb.shape[:2]
+        ymin, xmin, ymax, xmax = [float(v) for v in box_2d]
+        x0_b, x1_b = int(np.clip(xmin * iw / 1000.0, 0, iw - 2)), int(np.clip(xmax * iw / 1000.0, 2, iw))
+        y0_b, y1_b = int(np.clip(ymin * ih / 1000.0, 0, ih - 2)), int(np.clip(ymax * ih / 1000.0, 2, ih))
+        bw, bh = max(4, x1_b - x0_b), max(4, y1_b - y0_b)
+        pad_x, pad_y = max(10, int(0.35 * bw)), max(10, int(0.35 * bh))
+        rx0, ry0 = max(0, x0_b - pad_x), max(0, y0_b - pad_y)
+        rx1, ry1 = min(iw, x1_b + pad_x), min(ih, y1_b + pad_y)
+        crop = top_rgb[ry0:ry1, rx0:rx1]
+        ch, cw = crop.shape[:2]
+        if ch < 12 or cw < 12:
+            return None
+        scale = min(1.0, 128.0 / float(max(ch, cw)))
+        sw, sh = max(12, int(round(cw * scale))), max(12, int(round(ch * scale)))
+        small = cv2.resize(crop, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else crop
+        gx = int(np.clip(round((x0_b - rx0) * scale), 1, sw - 4))
+        gy = int(np.clip(round((y0_b - ry0) * scale), 1, sh - 4))
+        gw = int(np.clip(round(bw * scale), 3, sw - gx - 1))
+        gh = int(np.clip(round(bh * scale), 3, sh - gy - 1))
+        mask = np.zeros((sh, sw), dtype=np.uint8)
+        bgd, fgd = np.zeros((1, 65), dtype=np.float64), np.zeros((1, 65), dtype=np.float64)
+        try:
+            cv2.grabCut(cv2.cvtColor(small, cv2.COLOR_RGB2BGR), mask, (gx, gy, gw, gh), bgd, fgd, 2, cv2.GC_INIT_WITH_RECT)
+            fg = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+        except Exception:
+            return None
+        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        cnts = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+        if not cnts:
+            return None
+        best = max(cnts, key=cv2.contourArea)
+        if cv2.contourArea(best) < 16.0:
+            return None
+        cm = np.zeros_like(fg)
+        cv2.drawContours(cm, [best], -1, 255, -1)
+        (cu, cv_p), (rw, rh), _ = cv2.minAreaRect(best)
+        dist = cv2.distanceTransform(cm, cv2.DIST_L2, 5)
+        rmax = float(dist.max())
+        ci_y, ci_x = int(np.clip(round(cv_p), 0, sh - 1)), int(np.clip(round(cu), 0, sw - 1))
+        if rmax > 1.8 and float(dist[ci_y, ci_x]) < 0.55 * rmax:
+            vy, ux = np.unravel_index(int(np.argmax(dist)), dist.shape)
+            cu, cv_p = float(ux), float(vy)
+        u_full = float(rx0) + cu / scale
+        v_full = float(ry0) + cv_p / scale
+        xy = self.top_pixel_to_xy(u_full, v_full, z_plane=z_plane)
+        ys, xs = np.where(cm > 0)
+        stride = max(1, len(xs) // 60)
+        pts_w = np.array([self.top_pixel_to_xy(float(rx0) + float(x) / scale, float(ry0) + float(y) / scale, z_plane=z_plane) for x, y in zip(xs[::stride], ys[::stride])])
+        if len(pts_w) >= 6:
+            eigvals, eigvecs = np.linalg.eigh(np.cov(pts_w.T))
+            short_v = eigvecs[:, 0]
+            aspect = float(np.sqrt(max(eigvals[1], 1e-9) / max(eigvals[0], 1e-9)))
+        else:
+            short_v, aspect = np.array([1.0, 0.0]), max(rw, rh) / max(min(rw, rh), 1e-4)
+        yaw = float(np.arctan2(short_v[1], short_v[0]))
+        w90 = bool(aspect <= 1.28)
+        if w90:
+            yaw = float(((yaw + np.pi / 4.0) % (np.pi / 2.0)) - np.pi / 4.0)
+        self.last_cv_wall_s += time.perf_counter() - t0
+        return {
+            "xyz": [round(float(np.clip(xy[0], self.ws_x[0], self.ws_x[1])), 4), round(float(np.clip(xy[1], self.ws_y[0], self.ws_y[1])), 4), round(float(z_plane), 4)],
+            "yaw": round(yaw, 3),
+            "wrap_mod90": w90,
+            "uv": [round(u_full, 1), round(v_full, 1)],
+        }
+
+    def resolve_step_boxes(self, dag: dict[str, Any], obbs: list[dict[str, Any]] | None = None, top_rgb: np.ndarray | None = None) -> dict[str, Any]:
+        """Project Turn-0 VLM 2D boxes ([ymin,xmin,ymax,xmax] in 0..1000) with optional GrabCut silhouette refinement."""
         obb_by_c = {str(o.get("color")): o for o in (obbs or []) if o.get("kind") in ("cube", "object")}
         bin_obb = next((o for o in (obbs or []) if o.get("kind") == "bin"), None)
         for st in dag.get("steps", []):
@@ -207,6 +285,15 @@ class Eyes:
                 # Preserve exact OBB ray coordinates if step already matched a known non-bin OBB (Run 1 fix)
                 if b_key == "box_2d" and tgt in obb_by_c and isinstance(st.get("xyz"), list) and len(st["xyz"]) == 3:
                     if float(np.linalg.norm(np.asarray(st["xyz"][:2]) - np.asarray(obb_by_c[tgt]["xyz"][:2]))) < 0.025:
+                        continue
+                if b_key == "box_2d" and top_rgb is not None and tgt != "bin":
+                    gc_hit = self.segment_box_2d_grabcut(top_rgb, box, z_plane=z_plane)
+                    if gc_hit is not None:
+                        st[xyz_key] = gc_hit["xyz"]
+                        if "yaw" not in st or float(st.get("yaw", 0.0)) == 0.0:
+                            st["yaw"] = gc_hit["yaw"]
+                        if "wrap_mod90" not in st:
+                            st["wrap_mod90"] = gc_hit["wrap_mod90"]
                         continue
                 ymin, xmin, ymax, xmax = [float(v) for v in box]
                 u, v = (xmin + xmax) * 0.5 * self.w / 1000.0, (ymin + ymax) * 0.5 * self.h / 1000.0
@@ -388,20 +475,25 @@ class Eyes:
                 if match is not None:
                     st["xyz"], st["yaw"] = match["xyz"], match["yaw"]
 
-    def build_turn0_packet(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray, obbs: list[dict[str, Any]]) -> tuple[bytes, str]:
-        """Encode 1:1 un-stitched top_cam 512x512 JPEG so VLM 0..1000 box_2d maps directly onto top_cam without 2x X shift."""
+    def build_turn0_packet(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray, obbs: list[dict[str, Any]], use_webp: bool = False) -> tuple[bytes, str]:
+        """Encode 1:1 un-stitched top_cam JPEG (or compact 384x384 WebP for local 2B VLMs) so 0..1000 box_2d maps 1:1."""
         t0 = time.perf_counter()
-        top_512 = cv2.resize(top_rgb, (512, 512), interpolation=cv2.INTER_AREA)
-        sx, sy = 512.0 / self.w, 512.0 / self.h
+        sz = 384 if use_webp else 512
+        top_sq = cv2.resize(top_rgb, (sz, sz), interpolation=cv2.INTER_AREA)
+        sx, sy = float(sz) / self.w, float(sz) / self.h
         for o in obbs:
             u, v = int(o["uv"][0] * sx), int(o["uv"][1] * sy)
             lbl = f"[{o['id']}:{o['color']}]"
             pos = (max(4, u - 24), max(16, v - 12))
-            cv2.circle(top_512, (u, v), 10, (0, 0, 0), 4)
-            cv2.circle(top_512, (u, v), 10, (255, 255, 0), 2)
-            cv2.putText(top_512, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 0, 0), 4, cv2.LINE_AA)
-            cv2.putText(top_512, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1, cv2.LINE_AA)
-        ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(top_512, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
+            cv2.circle(top_sq, (u, v), 8 if use_webp else 10, (0, 0, 0), 4)
+            cv2.circle(top_sq, (u, v), 8 if use_webp else 10, (255, 255, 0), 2)
+            cv2.putText(top_sq, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.42 if use_webp else 0.46, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(top_sq, lbl, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.42 if use_webp else 0.46, (255, 255, 255), 1, cv2.LINE_AA)
+        bgr = cv2.cvtColor(top_sq, cv2.COLOR_RGB2BGR)
+        if use_webp:
+            ok, buf = cv2.imencode(".webp", bgr, [cv2.IMWRITE_WEBP_QUALITY, 72])
+        else:
+            ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
         compact = [
             {
                 "id": o["id"], "c": o["color"], "k": o["kind"], "xyz": o["xyz"], "y": o["yaw"],
@@ -412,4 +504,4 @@ class Eyes:
             for o in obbs
         ]
         self.last_cv_wall_s += time.perf_counter() - t0
-        return (jpg.tobytes() if ok else b""), json.dumps(compact, separators=(",", ":"))
+        return (buf.tobytes() if ok else b""), json.dumps(compact, separators=(",", ":"))

@@ -15,15 +15,24 @@ from pathlib import Path
 from typing import Any
 
 import cv2
-import mink
 import mujoco
 import numpy as np
 
+from jetrua.llm import active_config
 from reflex.brain import Brain
 from reflex.eyes import Eyes
 from reflex.sim_bench import JOINTS, SO101BenchEnv, TASKS
 from reflex.spine import Spine
 from jetrua.mock_oracle import is_noop_instruction, mock_neon_plan
+
+
+def _mink() -> Any:
+    import mink
+    return mink
+
+
+def _want_webp() -> bool:
+    return os.environ.get("JETRUA_TURN0_WEBP") == "1" or active_config().get("provider") == "local"
 
 
 def _vlm_calls(br: Brain) -> int:
@@ -228,6 +237,7 @@ class BimanualYAMArena:
 
     def solve_bimanual_mink(self, l_xyz: np.ndarray | list[float], r_xyz: np.ndarray | list[float], r_left: np.ndarray | None = None, r_right: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Solve dual-arm QP IK with mink (`FrameTask` on L/R_grasp_site, solver='daqp')."""
+        mink = _mink()
         m, cfg = self.model, mink.Configuration(self.model)
         cfg.update(_clip_qpos(m, self.data.qpos))
         l_tgt, r_tgt = np.asarray(l_xyz, dtype=np.float64), np.asarray(r_xyz, dtype=np.float64)
@@ -409,6 +419,7 @@ class RebotArena:
 
     def solve_mink(self, target_xyz: np.ndarray | list[float]) -> np.ndarray:
         """Solve 6-DoF mink QP IK (solver='daqp') for `grasp_site` pointing downward."""
+        mink = _mink()
         m, tgt = self.model, np.asarray(target_xyz, dtype=np.float64)
         q0 = _clip_qpos(m, self.data.qpos)
         yaw = float(np.arctan2(tgt[1], max(tgt[0], 0.05)))
@@ -1108,13 +1119,13 @@ class LeRobotAdapter:
         ws_xy = ((self.workspace_bounds[0][0], self.workspace_bounds[1][0]), (self.workspace_bounds[0][1], self.workspace_bounds[1][1])) if self.workspace_bounds else ((0.08, 0.36), (-0.22, 0.22))
         eyes = Eyes(cams, priors=br.priors["active"], workspace_bounds=ws_xy)
         obbs = eyes.extract_top_obbs(top) if bool(np.any(top > 0)) else []
-        jpg, oj = eyes.build_turn0_packet(top, wrist, obbs)
+        jpg, oj = eyes.build_turn0_packet(top, wrist, obbs, use_webp=_want_webp())
         low = instruction.lower()
         task_key = instruction if instruction in TASKS else (
             "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
         )
         dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
-        eyes.resolve_step_boxes(dag, obbs)
+        eyes.resolve_step_boxes(dag, obbs, top_rgb=top)
         vlm_calls, extra, replan_cb = _vlm_calls(br), [0, 0], None
         if vlm_calls == 0 and not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
             dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
@@ -1123,11 +1134,11 @@ class LeRobotAdapter:
             def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
                 t_now, w_now = obs_now["top_rgb"], obs_now["wrist_rgb"]
                 o_now = eyes.extract_top_obbs(t_now) if bool(np.any(t_now > 0)) else []
-                j_now, oj_now = eyes.build_turn0_packet(t_now, w_now, o_now)
+                j_now, oj_now = eyes.build_turn0_packet(t_now, w_now, o_now, use_webp=_want_webp())
                 rq = f"{instruction} | retry reason={obs_now.get('escalate_reason', 'miss')} receipts={json.dumps(obs_now.get('receipts', []))}"
                 d2, _, tok2 = br.compile_dag(rq, j_now, oj_now, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
                 extra[0] += _vlm_calls(br); extra[1] += tok2
-                return eyes.resolve_step_boxes(d2, o_now)
+                return eyes.resolve_step_boxes(d2, o_now, top_rgb=t_now)
             replan_cb = _replan
         if dag.get("steps") or dag.get("code"):
             res = self._spine.execute_dag(dag, eyes=(eyes if (obbs or dag.get("code") or any("box_2d" in s for s in dag["steps"])) else None), priors=br.priors["active"], replan_fn=replan_cb)
@@ -1180,9 +1191,9 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
     br = brain or Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json")
     eyes = Eyes({"width": 320, "height": 240, "top_pos": d.cam_xpos[cid], "top_rot": d.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"])
     obbs = eyes.extract_top_obbs(top_rgb)
-    jpg, oj = eyes.build_turn0_packet(top_rgb, wrist_rgb, obbs)
+    jpg, oj = eyes.build_turn0_packet(top_rgb, wrist_rgb, obbs, use_webp=_want_webp())
     dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
-    eyes.resolve_step_boxes(dag, obbs)
+    eyes.resolve_step_boxes(dag, obbs, top_rgb=top_rgb)
     calls = _vlm_calls(br)
     if is_noop_instruction(instruction):
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} noop_instruction")
@@ -1209,6 +1220,7 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
         grip_open, grip_close = 0.0, 0.0
 
     def solve_ik(xyz: np.ndarray) -> np.ndarray:
+        mink = _mink()
         cfg, q0 = mink.Configuration(m), _clip_qpos(m, d.qpos)
         seed_vals = [float(np.arctan2(xyz[1], max(xyz[0], 0.05))), 0.35, 1.2, 1.4] + [0.0] * max(0, len(arm_jnts) - 4)
         if float(np.linalg.norm([q0[m.joint(n).qposadr[0]] for n in arm_jnts])) < 0.1:
@@ -1402,9 +1414,9 @@ class Harness:
             obs = env.reset(seed=seed)
             eyes = Eyes(env.nominal_cameras(), priors=self.brain.priors["active"])
             obbs = eyes.extract_top_obbs(obs["top_rgb"])
-            jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
+            jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs, use_webp=_want_webp())
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
-            eyes.resolve_step_boxes(dag, obbs)
+            eyes.resolve_step_boxes(dag, obbs, top_rgb=obs["top_rgb"])
             vlm_calls, extra, replan_cb = _vlm_calls(self.brain), [0, 0], None
             if vlm_calls == 0 and not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
                 dag = mock_neon_plan(instruction, oj, self.brain.priors["active"])
@@ -1412,11 +1424,11 @@ class Harness:
             if replan_on:
                 def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
                     o_now = eyes.extract_top_obbs(obs_now["top_rgb"])
-                    j_now, oj_now = eyes.build_turn0_packet(obs_now["top_rgb"], obs_now["wrist_rgb"], o_now)
+                    j_now, oj_now = eyes.build_turn0_packet(obs_now["top_rgb"], obs_now["wrist_rgb"], o_now, use_webp=_want_webp())
                     rq = f"{instruction} | retry reason={obs_now.get('escalate_reason', 'miss')} receipts={json.dumps(obs_now.get('receipts', []))}"
                     d2, _, tok2 = self.brain.compile_dag(rq, j_now, oj_now, oracle_fn=mock_neon_plan)
                     extra[0] += _vlm_calls(self.brain); extra[1] += tok2
-                    return eyes.resolve_step_boxes(d2, o_now)
+                    return eyes.resolve_step_boxes(d2, o_now, top_rgb=obs_now["top_rgb"])
                 replan_cb = _replan
             res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"], replan_fn=replan_cb)
             ok, msg = env.check_success()

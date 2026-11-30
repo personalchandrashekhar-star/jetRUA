@@ -4,9 +4,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 import time, mujoco, numpy as np
+from mujoco import rollout as mj_rollout
 
 from reflex.eyes import CUBE_COLORS
 from reflex.sim_bench import HOME_DEG
+
+
+def _probe_rollout_backend() -> str:
+    """Detect optional CUDA `mujoco_warp` backend; default to zero-VRAM C++ `mujoco.rollout`."""
+    try:
+        import mujoco_warp  # type: ignore  # noqa: F401
+        import warp as wp  # type: ignore
+        if wp.is_cuda_available():
+            return "mujoco-warp"
+    except Exception:
+        pass
+    return "mujoco-rollout"
 
 
 @dataclass(frozen=True)
@@ -50,6 +63,11 @@ class Spine:
         self._jaw_bid = int(self.m.jnt_bodyid[self.m.joint(cfg.gripper_joint).id])
         self._sandbox_free_qadr = [int(self.m.jnt_qposadr[j]) for j in range(self.m.njnt) if self.m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
         self.q_empty_closed = self._calibrate_empty_jaw()
+        self.rollout_backend = _probe_rollout_backend()
+        self._rollout_datas = [mujoco.MjData(self.m) for _ in range(4)]
+        self.last_rollout_ms = 0.0
+        self.joint_sag_rad = np.zeros(self.n_arm, dtype=np.float64)
+        self._last_cmd_arm = self.d_real.qpos[self.qadr[: self.n_arm]].copy()
         self.cruise_speed = 0.15
         self.grasp_history: list[dict[str, Any]] = []
         self.last_receipt: dict[str, Any] = {}
@@ -229,17 +247,19 @@ class Spine:
         if self.max_speed_mps is not None:
             spd = min(spd, self.max_speed_mps)
         q0, jaw_ctrl = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_to_ctrl(jaw_val)
-        ok, reason = self._preflight_trajectory(q0, q_arm, jaw_ctrl)
+        q_goal = np.clip(q_arm + 0.65 * self.joint_sag_rad, self.arm_lo, self.arm_hi) if np.any(np.abs(self.joint_sag_rad) > 1e-4) else q_arm
+        ok, reason = self._preflight_trajectory(q0, q_goal, jaw_ctrl)
         if not ok:
             tcp = self.fk_tcp(self.d_real.qpos[self.qadr])[0]
             self.last_receipt = {"ok": False, "collision": reason, "jaw_deg": round(self.jaw_value(), 2), "tcp_xyz": [round(float(v), 4) for v in tcp]}
             return self.last_receipt
-        p0, p1 = self.fk_tcp(self.d_real.qpos[self.qadr])[0], self.fk_tcp(np.append(q_arm, jaw_ctrl))[0]
-        steps = max(8, int(max(float(np.linalg.norm(p1 - p0)) / max(spd, 0.05), float(np.max(np.abs(q_arm - q0))) / (2.2 * max(spd / 0.15, 1.0))) / 0.02))
+        p0, p1 = self.fk_tcp(self.d_real.qpos[self.qadr])[0], self.fk_tcp(np.append(q_goal, jaw_ctrl))[0]
+        steps = max(8, int(max(float(np.linalg.norm(p1 - p0)) / max(spd, 0.05), float(np.max(np.abs(q_goal - q0))) / (2.2 * max(spd / 0.15, 1.0))) / 0.02))
         for i in range(1, steps + 1):
-            self.env.step_ctrl(np.append(q0 + (0.5 - 0.5 * np.cos(np.pi * i / steps)) * (q_arm - q0), jaw_ctrl))
+            self.env.step_ctrl(np.append(q0 + (0.5 - 0.5 * np.cos(np.pi * i / steps)) * (q_goal - q0), jaw_ctrl))
         for _ in range(4):
-            self.env.step_ctrl(np.append(q_arm, jaw_ctrl))
+            self.env.step_ctrl(np.append(q_goal, jaw_ctrl))
+        self._last_cmd_arm = np.asarray(q_arm, dtype=np.float64).copy()
         tcp = self.fk_tcp(self.d_real.qpos[self.qadr])[0]
         self.last_receipt = {"ok": True, "collision": None, "jaw_deg": round(self.jaw_value(), 2), "tcp_xyz": [round(float(v), 4) for v in tcp]}
         return self.last_receipt
@@ -310,15 +330,17 @@ class Spine:
                 if not dr["safe"]: dz_hi = 0.090; self.grasp_history.append({"dryrun_unsafe": True, **dr})
             for dz, sp in ((dz_hi, None), (0.030, 0.11), (0.0, 0.08)):
                 self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp, wrap_mod90=wrap, pitch=pitch)
+            raw_sag = self._last_cmd_arm - self.d_real.qpos[self.qadr[: self.n_arm]]
+            sag_vec = np.sign(raw_sag) * np.maximum(0.0, np.abs(raw_sag) - 0.025)
             _, stalled = self.grasp_until_stall()
             if self.jaw_value() > (self.cfg.jaw_min + stall_req):
                 self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14, wrap_mod90=wrap, pitch=pitch)
-                return self.jaw_value() > (self.cfg.jaw_min + stall_req), stalled
+                return self.jaw_value() > (self.cfg.jaw_min + stall_req), stalled, sag_vec
             # Missed grasp: open jaw in place and hover just 5.5 cm directly above target for fast in-place retry
             self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.055]), y_use, jaw_val=self.cfg.jaw_max, speed=0.14, wrap_mod90=wrap, pitch=pitch)
-            return False, stalled
+            return False, stalled, sag_vec
         triangulated = bool(eyes is not None and parallax and parallax_mode == "two_stop")
-        held, stalled = _descend_grasp(np.array([xyz[0], xyz[1], z_grasp]), 0.065)
+        held, stalled, sag_vec = _descend_grasp(np.array([xyz[0], xyz[1], z_grasp]), 0.065)
         if not held and eyes is not None:
             local_pts = (
                 (max(0.115, float(xyz[0])), float(np.clip(xyz[1], -0.16, 0.16)), max(z_grasp + 0.065, 0.095)),
@@ -327,7 +349,7 @@ class Spine:
             fix_xyz = self._wrist_scan(local_pts, eyes, target_hint, self.cfg.jaw_max, max(0.030, z_grasp + 0.015))
             if fix_xyz is not None and (max_jump is None or float(np.linalg.norm(fix_xyz[:2] - xyz[:2])) < max_jump):
                 xyz = np.array([fix_xyz[0], fix_xyz[1], z_grasp])
-            held, stalled = _descend_grasp(xyz, 0.055)
+            held, stalled, sag_vec = _descend_grasp(xyz, 0.055)
         # Earnest local multi-angle/offset exploration for unseen or asymmetric objects if still unheld
         if not held:
             is_known_cube = str(target_hint or "") in CUBE_COLORS
@@ -335,12 +357,16 @@ class Spine:
             for dx, dy, y_try in probe_trials:
                 cand_xyz = np.array([float(np.clip(xyz[0] + dx, 0.12, 0.33)), float(np.clip(xyz[1] + dy, -0.18, 0.18)), z_grasp])
                 yaw = y_try
-                held, stalled = _descend_grasp(cand_xyz, 0.055)
+                held, stalled, sag_vec = _descend_grasp(cand_xyz, 0.055)
                 if held:
                     xyz = cand_xyz
                     break
         fk_pos, _ = self.fk_tcp(self.d_real.qpos[self.qadr])
-        self.grasp_history.append({"held": bool(held), "stalled": float(stalled), "triangulated": triangulated, "raw_xy": raw_xy.tolist(), "fk_xy": [float(xyz[0]), float(xyz[1])], "tcp_z": float(fk_pos[2])})
+        self.grasp_history.append({
+            "held": bool(held), "stalled": float(stalled), "triangulated": triangulated,
+            "raw_xy": raw_xy.tolist(), "fk_xy": [float(xyz[0]), float(xyz[1])], "tcp_z": float(fk_pos[2]),
+            "joint_sag_rad": [round(float(v), 5) for v in sag_vec],
+        })
         return bool(held), xyz
 
     def place(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, stack_align: bool = False,
@@ -380,51 +406,181 @@ class Spine:
             self.move_tcp(np.array([*(p0 + (p1 - p0) * (k / n_wp)), 0.019]), yaw, jaw_val=self.cfg.jaw_min, speed=0.07)
         self.move_tcp(np.array([p1[0], p1[1], 0.09]), yaw, jaw_val=self.cfg.jaw_min)
 
-    def singulate(self, xyz: np.ndarray, dir_xy: np.ndarray, eyes: Any = None, target_hint: str | None = None) -> None:
+    def _fast_ik(self, target_xyz: np.ndarray, yaw: float, q_init: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+        """Single-seed 16-iter warm Jacobian IK (~0.15ms) for parallel rollout candidate generation."""
+        pan_a = float(np.arctan2(target_xyz[1], target_xyz[0])) if self.cfg.is_linear_jaw else -float(np.arctan2(target_xyz[1], target_xyz[0]))
+        q = np.clip((np.array([pan_a, -0.45, 0.5, 1.15, 0.0, 0.0][: self.n_arm]) if q_init is None else q_init.copy()), self.arm_lo, self.arm_hi)
+        r_xy = max(float(np.hypot(target_xyz[0], target_xyz[1])), 1e-4)
+        pitch = float(np.deg2rad(-82.0))
+        d_app = np.cos(pitch) * np.array([target_xyz[0] / r_xy, target_xyz[1] / r_xy, 0.0]) + np.array([0.0, 0.0, np.sin(pitch)])
+        d_app /= np.linalg.norm(d_app)
+        y_tgt = ((yaw + np.pi / 4.0) % (np.pi / 2.0)) - np.pi / 4.0
+        z_tgt = np.array([np.cos(y_tgt), np.sin(y_tgt), 0.0])
+        jacp, jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
+        _c3 = lambda a, b: np.array([a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]])
+        for _ in range(16):
+            self.d_sandbox.qpos[self.qadr] = np.append(q, self.jaw_lo)
+            mujoco.mj_kinematics(self.m, self.d_sandbox); mujoco.mj_comPos(self.m, self.d_sandbox)
+            pos, rot = self.d_sandbox.site_xpos[self.site_id], self.d_sandbox.site_xmat[self.site_id].reshape(3, 3)
+            e_pos = target_xyz - pos
+            if float(np.linalg.norm(e_pos)) < 0.002:
+                return q, float(np.linalg.norm(e_pos))
+            e_tilt = _c3(self.cfg.approach_sign * rot[:, self.cfg.approach_axis], d_app)
+            e_yaw = float(np.dot(_c3(rot[:, self.cfg.jaw_axis], z_tgt), d_app)) * d_app
+            mujoco.mj_jacSite(self.m, self.d_sandbox, jacp, jacr, self.site_id)
+            J = np.vstack([jacp[:, self.vadr[: self.n_arm]], 0.12 * jacr[:, self.vadr[: self.n_arm]]])
+            dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), np.concatenate([e_pos, 0.10 * e_tilt + 0.12 * e_yaw]))
+            q = np.clip(q + np.clip(dq, -0.30, 0.30), self.arm_lo, self.arm_hi)
+        self.d_sandbox.qpos[self.qadr] = np.append(q, self.jaw_lo); mujoco.mj_kinematics(self.m, self.d_sandbox)
+        return q, float(np.linalg.norm(target_xyz - self.d_sandbox.site_xpos[self.site_id]))
+
+    def plan_singulate_rollout(
+        self, p0: np.ndarray, dir_xy: np.ndarray, peer_xy: np.ndarray | None = None, n_steps: int = 56,
+    ) -> tuple[np.ndarray, np.ndarray, float, dict[str, Any]]:
+        """Parallel shadow-twin CEM stroke search via C++ `mujoco.rollout` (or `mujoco-warp`) using ONLY RGB OBB poses."""
+        t0 = time.perf_counter()
+        u = np.asarray(dir_xy[:2], dtype=np.float64)
+        u = u / max(float(np.linalg.norm(u)), 1e-4)
+        p_a = np.asarray(p0[:2], dtype=np.float64)
+        p_b = (p_a - 0.042 * u) if peer_xy is None else np.asarray(peer_xy[:2], dtype=np.float64)
+        mid = 0.5 * (p_a + p_b)
+        perp = np.array([-u[1], u[0]])
+        if abs(p_a[1]) > 0.035 and p_a[1] * perp[1] > 0:
+            perp = -perp
+
+        # Generate 16 candidate push geometries: seam wedges + outward nudges of cube A away from cube B
+        raw_dirs = [
+            (mid + 0.008 * u, perp, 0.034, 0.038),
+            (mid + 0.008 * u, -perp, 0.034, 0.038),
+            (p_a, u, 0.038, 0.032),
+            (p_b, -u, 0.038, 0.032),
+        ]
+        for deg in (-35.0, 35.0, -65.0, 65.0):
+            rad = np.deg2rad(deg)
+            c, s = float(np.cos(rad)), float(np.sin(rad))
+            r_p = np.array([c * perp[0] - s * perp[1], s * perp[0] + c * perp[1]])
+            r_u = np.array([c * u[0] - s * u[1], s * u[0] + c * u[1]])
+            raw_dirs.append((mid + 0.006 * u, r_p, 0.034, 0.038))
+            raw_dirs.append((p_a, r_u, 0.036, 0.030))
+
+        cands: list[tuple[np.ndarray, np.ndarray, float, np.ndarray, np.ndarray]] = []
+        jaw_closed = self.jaw_to_ctrl(self.cfg.jaw_min)
+        self._sync_sandbox()
+        for anchor, d_vec, back_m, fwd_m in raw_dirs:
+            yaw = float(np.arctan2(d_vec[1], d_vec[0]) + np.pi / 2.0)
+            ps = anchor - back_m * d_vec
+            pe = anchor + fwd_m * d_vec
+            if not (0.125 <= ps[0] <= 0.325 and abs(ps[1]) <= 0.165 and 0.125 <= pe[0] <= 0.325 and abs(pe[1]) <= 0.165):
+                continue
+            qs, es = self._fast_ik(np.array([ps[0], ps[1], 0.020]), yaw)
+            off = 0.016 * self.d_sandbox.site_xmat[self.site_id].reshape(3, 3)[:2, self.cfg.jaw_axis] if not self.cfg.is_linear_jaw else np.zeros(2)
+            ps, pe = ps + off, pe + off
+            qs, es = self._fast_ik(np.array([ps[0], ps[1], 0.019]), yaw, q_init=qs)
+            qe, ee = self._fast_ik(np.array([pe[0], pe[1], 0.019]), yaw, q_init=qs)
+            if es < 0.012 and ee < 0.012:
+                cands.append((ps, pe, yaw, qs, qe))
+
+        if not cands or len(self._sandbox_free_qadr) < 2:
+            yaw0 = float(np.arctan2(perp[1], perp[0]) + np.pi / 2.0)
+            off0 = self._closed_off(p_a, yaw0) if not self.cfg.is_linear_jaw else np.zeros(2)
+            return p_a + 0.012 * u - 0.034 * perp + off0, p_a + 0.020 * u + 0.036 * perp + off0, yaw0, {"backend": "heuristic", "candidates": 0, "wall_ms": 0.0}
+
+        nb = len(cands)
+        st_sz = mujoco.mj_stateSize(self.m, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+        state0 = np.zeros((nb, st_sz), dtype=np.float64)
+        ctrl_batch = np.zeros((nb, n_steps, self.m.nu), dtype=np.float64)
+        qa0, qa1 = self._sandbox_free_qadr[0], self._sandbox_free_qadr[1]
+
+        mujoco.mj_resetData(self.m, self.d_sandbox)
+        for idx_f, qa in enumerate(self._sandbox_free_qadr):
+            self.d_sandbox.qpos[qa : qa + 3] = np.array([-5.0 - 0.6 * idx_f, -5.0, -0.5])
+            self.d_sandbox.qpos[qa + 3 : qa + 7] = np.array([1.0, 0.0, 0.0, 0.0])
+        self.d_sandbox.qpos[qa0 : qa0 + 3] = np.array([p_a[0], p_a[1], 0.0175])
+        self.d_sandbox.qpos[qa1 : qa1 + 3] = np.array([p_b[0], p_b[1], 0.0175])
+        base_ctrl = self.d_sandbox.ctrl.copy()
+
+        s_ramp = 0.5 - 0.5 * np.cos(np.pi * np.linspace(0.0, 1.0, n_steps))
+        for b_i, (_, _, _, qs, qe) in enumerate(cands):
+            self.d_sandbox.qpos[self.qadr] = np.append(qs, jaw_closed)
+            self.d_sandbox.qvel[:] = 0.0
+            mujoco.mj_getState(self.m, self.d_sandbox, state0[b_i], mujoco.mjtState.mjSTATE_FULLPHYSICS)
+            ctrl_batch[b_i] = base_ctrl
+            q_interp = qs[None, :] + s_ramp[:, None] * (qe - qs)[None, :]
+            ctrl_batch[b_i, :, self.act_ids[: self.n_arm]] = q_interp.T if ctrl_batch[b_i, :, self.act_ids[: self.n_arm]].shape[0] == self.n_arm else q_interp
+            ctrl_batch[b_i, :, self.act_ids[-1]] = jaw_closed
+
+        s_out, _ = mj_rollout.rollout(self.m, self._rollout_datas, state0, ctrl_batch)
+        qpos_end = s_out[:, -1, 1 : 1 + self.m.nq]
+        xy_a, z_a = qpos_end[:, qa0 : qa0 + 2], qpos_end[:, qa0 + 2]
+        xy_b, z_b = qpos_end[:, qa1 : qa1 + 2], qpos_end[:, qa1 + 2]
+        sep = np.linalg.norm(xy_a - xy_b, axis=1)
+        in_ws = (
+            (xy_a[:, 0] >= 0.145) & (xy_a[:, 0] <= 0.305) & (np.abs(xy_a[:, 1]) <= 0.140) & (z_a > 0.008) & (z_a < 0.045)
+            & (xy_b[:, 0] >= 0.145) & (xy_b[:, 0] <= 0.305) & (np.abs(xy_b[:, 1]) <= 0.140) & (z_b > 0.008) & (z_b < 0.045)
+        )
+        center_dist = np.linalg.norm(xy_a - np.array([0.215, 0.0]), axis=1) + np.linalg.norm(xy_b - np.array([0.215, 0.0]), axis=1)
+        scores = 3.0 * np.minimum(sep, 0.105) - 0.35 * center_dist - np.where(in_ws, 0.0, 5.0)
+        best_i = int(np.argmax(scores))
+        self._sync_sandbox()
+        self.last_rollout_ms = (time.perf_counter() - t0) * 1000.0
+        ps_b, pe_b, yaw_b, _, _ = cands[best_i]
+        meta = {"backend": self.rollout_backend, "candidates": nb, "wall_ms": round(self.last_rollout_ms, 2), "pred_sep_m": round(float(sep[best_i]), 4)}
+        return ps_b, pe_b, yaw_b, meta
+
+    def singulate(self, xyz: np.ndarray, dir_xy: np.ndarray, eyes: Any = None, target_hint: str | None = None, peer_xy: np.ndarray | None = None) -> dict[str, Any]:
         p0 = np.asarray(xyz[:2], dtype=np.float64)
+        raw_p0 = p0.copy()
         if eyes is not None and (fix := self._wrist_scan(((p0[0], float(np.clip(p0[1] + 0.05, -0.14, 0.14)), 0.145), (0.19, 0.06, 0.110), (0.24, 0.02, 0.110)), eyes, target_hint or "red")) is not None:
             p0 = fix[:2]
-        u = np.asarray(dir_xy[:2], dtype=np.float64); u = u / max(float(np.linalg.norm(u)), 1e-4)
-        perp = np.array([-u[1], u[0]])
-        if abs(p0[1]) > 0.035 and p0[1] * perp[1] > 0: perp = -perp
-        yaw = float(np.arctan2(perp[1], perp[0]) + np.pi / 2)
-        off = self._closed_off(p0, yaw) if not self.cfg.is_linear_jaw else np.zeros(2)
-        p_s, p_e = p0 + 0.012 * u - 0.034 * perp + off, p0 + 0.020 * u + 0.036 * perp + off
+            if peer_xy is not None:
+                peer_xy = np.asarray(peer_xy[:2], dtype=np.float64) + (p0 - raw_p0)
+        p_s, p_e, yaw, meta = self.plan_singulate_rollout(p0, dir_xy, peer_xy=peer_xy)
         self.move_tcp(np.array([p_s[0], p_s[1], 0.085]), yaw, jaw_val=self.cfg.jaw_min)
         self.move_tcp(np.array([p_s[0], p_s[1], 0.019]), yaw, jaw_val=self.cfg.jaw_min, speed=0.09)
         self.move_tcp(np.array([p_e[0], p_e[1], 0.019]), yaw, jaw_val=self.cfg.jaw_min, speed=0.08)
         self.move_tcp(np.array([p_e[0], p_e[1], 0.09]), yaw, jaw_val=self.cfg.jaw_min)
         self.move_to_joints(np.deg2rad(HOME_DEG[: self.n_arm]), self.cfg.jaw_max * 0.8)
+        return meta
 
     def _verify_recover(self, goals: list[tuple[str, dict[str, Any], bool]], sweeps: list[str], eyes: Any, ep_cam_delta: np.ndarray, p_mode: str) -> int:
         self.move_to_joints(np.deg2rad(HOME_DEG[: self.n_arm]), self.cfg.jaw_max, speed=0.45)
         obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"])
-        for color, st, pheld in goals:
-            if (c := max((o for o in obbs if o["color"] == color and o["kind"] in ("cube", "object")), key=lambda o: o["area"], default=None)) is None: continue
+        unrecovered = 0
+        for idx_g, (color, st, pheld) in enumerate(goals):
+            if (c := max((o for o in obbs if o["color"] == color and o["kind"] in ("cube", "object")), key=lambda o: o["area"], default=None)) is None:
+                continue
             c_xyz, stack, ptgt = np.array(c["xyz"], dtype=np.float64), bool(st.get("stack_align", False)), str(st.get("target") or "")
             align_col = str(st.get("align_target") or (ptgt if ptgt in CUBE_COLORS else "blue"))
             g = (next((o for o in obbs if o["color"] == align_col and o["kind"] == "cube"), None) if stack else
                  next((o for o in obbs if o["kind"] == "bin"), None) if ptgt == "bin" else
                  next((o for o in obbs if o["color"] == ptgt.removeprefix("zone_") and o["kind"] == "zone"), None) if ptgt else None)
-            if stack and g is None: continue
+            if stack and g is None:
+                continue
             thresh = 0.032 if stack else (0.050 if g is not None else 0.055)
             est_xy = c_xyz[:2] if g is not None else (c_xyz[:2] + ep_cam_delta)
-            if pheld and float(np.linalg.norm(est_xy - np.array(g["xyz"][:2] if g is not None else st["xyz"][:2]))) <= thresh: continue
+            if pheld and float(np.linalg.norm(est_xy - np.array(g["xyz"][:2] if g is not None else st["xyz"][:2]))) <= thresh:
+                continue
             pick_xyz = c_xyz.copy()
-            if c_xyz[0] < 0.135: pick_xyz[:2] += ep_cam_delta
+            if c_xyz[0] < 0.135 or np.any(np.abs(ep_cam_delta) > 0.005):
+                pick_xyz[:2] += ep_cam_delta
             held, ref = self.pick(pick_xyz, float(c["yaw"]), eyes=eyes, target_hint=color, parallax=True, parallax_mode=p_mode, max_jump=0.085)
-            if not held: return 1
+            if not held:
+                unrecovered += 1
+                continue
             d = ref[:2] - c_xyz[:2]
             pxyz = np.array([g["xyz"][0] + d[0], g["xyz"][1] + d[1], max(float(st["xyz"][2]), 0.052 if stack else 0.0)]) if g is not None else np.array(st["xyz"], dtype=np.float64)
-            if g is None and not st.get("world_frame", False): pxyz[:2] += d
+            if g is None and not st.get("world_frame", False):
+                pxyz[:2] += d
             self.place(pxyz, float(g["yaw"] if stack else st.get("yaw", 0.0)), eyes=eyes, stack_align=stack, target_hint=align_col)
-            return 0
+            if idx_g + 1 < len(goals):
+                self.move_to_joints(np.deg2rad(HOME_DEG[: self.n_arm]), self.cfg.jaw_max, speed=0.45)
+                obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"])
         for color in sweeps:
             yc = next((o for o in obbs if o["color"] == color and o["xyz"][0] >= 0.13), None)
             zg = next((o for o in obbs if o["color"] == "green"), None)
             if yc is not None and zg is not None and float(np.linalg.norm(np.array(yc["xyz"][:2]) - np.array(zg["xyz"][:2]))) > 0.058:
-                self.sweep(np.array(yc["xyz"]), np.array(zg["xyz"]), eyes=eyes, target_hint=color, shift_goal=True); return 0
-        return 0
+                self.sweep(np.array(yc["xyz"]), np.array(zg["xyz"]), eyes=eyes, target_hint=color, shift_goal=True); return unrecovered
+        return unrecovered
 
     def push(self, start_xyz: np.ndarray, goal_xyz: np.ndarray, yaw: float = 0.0) -> None:
         s, g = np.asarray(start_xyz, dtype=np.float64), np.asarray(goal_xyz, dtype=np.float64)
@@ -453,6 +609,8 @@ class Spine:
 
     def execute_dag(self, dag: dict[str, Any], eyes: Any = None, priors: dict[str, Any] | None = None, replan_fn: Any = None) -> dict[str, Any]:
         p = priors or {}; self.cruise_speed, p_mode = float(p.get("cruise_speed_mps", 0.15)), str(p.get("parallax_mode", "two_stop"))
+        raw_sag_p = p.get("joint_sag_rad")
+        self.joint_sag_rad = np.asarray(raw_sag_p, dtype=np.float64) if (isinstance(raw_sag_p, list) and len(raw_sag_p) == self.n_arm) else np.zeros(self.n_arm, dtype=np.float64)
         self.grasp_history.clear(); ep_cam_delta, misses, goals, sweeps, last_pick = np.zeros(2), 0, [], [], (None, True)
         carrying, carry_yaw, carry_w90 = False, 0.0, True
         obs_obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"]) if eyes is not None else []
@@ -494,8 +652,12 @@ class Spine:
                 goal = np.asarray(st.get("goal_xyz", [0.24, 0.12, 0.018]), dtype=np.float64).copy(); goal[:2] += ep_cam_delta
                 self.sweep(xyz, goal, eyes=eyes, target_hint=tgt, shift_goal=bool(np.allclose(ep_cam_delta, 0.0))); sweeps.append(tgt or "yellow")
             elif op == "singulate":
-                self.singulate(xyz, np.asarray(st.get("dir_xy") or [0.0, 1.0], dtype=np.float64), eyes=eyes, target_hint=tgt)
-                if eyes is not None and st.get("refresh", True): eyes.refresh_step_targets(self, dag)
+                peer_obb = next((o for o in obs_obbs if o.get("kind") == "cube" and o.get("color") != tgt), None)
+                peer_xy = np.asarray(peer_obb["xyz"][:2], dtype=np.float64) if peer_obb is not None else None
+                self.singulate(xyz, np.asarray(st.get("dir_xy") or [0.0, 1.0], dtype=np.float64), eyes=eyes, target_hint=tgt, peer_xy=peer_xy)
+                if eyes is not None and st.get("refresh", True):
+                    eyes.refresh_step_targets(self, dag)
+                    obs_obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"])
             elif op == "push":
                 goal = np.asarray(st.get("goal_xyz") or [xyz[0] + float((st.get("dir_xy") or [0.06, 0.0])[0]), xyz[1] + float((st.get("dir_xy") or [0.06, 0.0])[1]), xyz[2]], dtype=np.float64)
                 self.push(xyz, goal, yaw=yaw)

@@ -7,15 +7,14 @@ import sys
 import time
 from typing import Any
 
-import mink
 import mujoco
 import numpy as np
 
 from jetrua.llm import active_config, connect
-from jetrua.universal import Harness, _clip_qpos, _collect_freeze_dofs, _trim_ram, load_robot_spec
+from jetrua.universal import Harness, _clip_qpos, _collect_freeze_dofs, _mink, _trim_ram, load_robot_spec
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
-from reflex.spine import Spine
+from reflex.spine import Spine, _probe_rollout_backend
 
 def _ann(ro: bool, destr: bool = False, idem: bool = True, ow: bool = False) -> dict[str, bool]:
     return {"readOnlyHint": ro, "destructiveHint": destr, "idempotentHint": idem, "openWorldHint": ow}
@@ -57,7 +56,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
         if name == "jetrua_info":
             _trim_ram()
             ram, vram = query_memory_mb()
-            payload: Any = {"llm": active_config(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "rebot", "*.usd/*.urdf/*.xml"]}
+            payload: Any = {"llm": active_config(), "rollout_backend": _probe_rollout_backend(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "rebot", "*.usd/*.urdf/*.xml"]}
         elif name == "jetrua_connect_llm":
             payload = connect(args["key_or_url"], model=args.get("model"))
         elif name == "jetrua_load_robot":
@@ -139,6 +138,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                     xyz = np.asarray(args["xyz"], dtype=np.float64)
                     tcp_site, arm_jnts = spec["tcp_site"], spec["arm_joints"]
                     sid = m.site(tcp_site).id
+                    mink = _mink()
                     cfg = mink.Configuration(m)
                     q0 = _clip_qpos(m, d_sb.qpos)
                     if float(np.linalg.norm([q0[m.joint(n).qposadr[0]] for n in arm_jnts])) < 0.1:

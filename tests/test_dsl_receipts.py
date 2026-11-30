@@ -250,3 +250,43 @@ def test_redteam_sandbox_escapes_lan_llm_orange_purple_and_bin_keepout() -> None
     finally:
         srv.shutdown()
         rt.close()
+
+
+def test_lightweight_parallel_rollout_grabcut_webp_and_joint_sag_priors(tmp_path: Path) -> None:
+    import cv2
+    from jetrua.llm import connect
+    from reflex.brain import Brain
+
+    # 1. Parallel C++ mujoco.rollout (or mujoco-warp) shadow singulation search + 0 privileged state leak
+    env = SO101BenchEnv("so101_sort_two", width=320, height=240)
+    try:
+        obs = env.reset(seed=0)
+        spine = Spine(env)
+        eyes = Eyes(env.nominal_cameras())
+        ps, pe, yaw, meta = spine.plan_singulate_rollout(np.array([0.23, -0.02]), np.array([-0.5, -0.86]), peer_xy=np.array([0.25, 0.01]))
+        assert meta["backend"] in ("mujoco-rollout", "mujoco-warp") and meta["candidates"] >= 8 and meta["pred_sep_m"] > 0.065
+        assert 0.12 <= float(ps[0]) <= 0.33 and 0.12 <= float(pe[0]) <= 0.33 and np.isfinite(yaw)
+        for qa in spine._sandbox_free_qadr:
+            assert float(spine.d_sandbox.qpos[qa]) <= -5.0
+
+        # 2. Zero-weight 128x128 GrabCut silhouette + minor-axis yaw on textured wood-grain background
+        rng = np.random.default_rng(7)
+        wood = np.clip(np.array([185, 148, 108], dtype=np.float32) + rng.normal(0, 12, (240, 320, 3)), 0, 255).astype(np.uint8)
+        pts = cv2.boxPoints(((160.0, 125.0), (54.0, 16.0), 35.0)).astype(np.int32)
+        cv2.fillConvexPoly(wood, pts, (55, 62, 72))
+        gc = eyes.segment_box_2d_grabcut(wood, [380, 380, 660, 620])
+        assert gc is not None and gc["wrap_mod90"] is False and abs(gc["uv"][0] - 160.0) < 4.0
+
+        # 3. 384x384 WebP Turn-0 packet (>2.5x smaller) + 2B local VLM preset ("moondream")
+        jpg_b, _ = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], [], use_webp=False)
+        webp_b, _ = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], [], use_webp=True)
+        assert webp_b[:4] == b"RIFF" and len(webp_b) * 2 < len(jpg_b)
+        cfg_m = connect("moondream", env_path=tmp_path / ".env")
+        assert cfg_m["provider"] == "local" and cfg_m["model"] == "moondream:latest"
+
+        # 4. Encoder joint_sag_rad EMA update & Canary rollback in priors.json
+        br = Brain(priors_path=tmp_path / "sag_priors.json")
+        p_sag = br.update_priors_sync(True, {"misses": 0, "grasp_history": [{"held": True, "triangulated": True, "raw_xy": [0.22, 0.0], "fk_xy": [0.22, 0.0], "joint_sag_rad": [0.0, 0.04, 0.03, 0.0, 0.0]}]}, [])
+        assert len(p_sag["active"]["joint_sag_rad"]) == 5 and p_sag["active"]["joint_sag_rad"][1] > 0.01
+    finally:
+        env.close()

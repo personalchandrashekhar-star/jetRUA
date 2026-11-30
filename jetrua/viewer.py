@@ -23,7 +23,7 @@ import numpy as np
 
 import jetrua
 from jetrua.mock_oracle import is_noop_instruction, mock_neon_plan
-from jetrua.universal import BimanualYAMArena, RebotArena, _run_custom_mujoco, _vlm_calls, load_robot_spec
+from jetrua.universal import BimanualYAMArena, RebotArena, _run_custom_mujoco, _vlm_calls, _want_webp, load_robot_spec
 from reflex import Brain, Eyes, SO101BenchEnv, Spine
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -474,9 +474,9 @@ class ViewerRuntime:
             br = Brain(priors_path=ROOT / "artifacts" / "viewer_sim_priors.json")
             eyes = Eyes(env.nominal_cameras(), priors=br.priors["active"])
             obbs = eyes.extract_top_obbs(obs["top_rgb"])
-            jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
+            jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs, use_webp=_want_webp())
             dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
-            eyes.resolve_step_boxes(dag, obbs)
+            eyes.resolve_step_boxes(dag, obbs, top_rgb=obs["top_rgb"])
             if _vlm_calls(br) == 0 and not dag.get("steps") and not dag.get("code") and not is_noop_instruction(prompt):
                 dag = mock_neon_plan(prompt, oj, br.priors["active"])
             self._log(f"Turn-0 plan: {'code' if dag.get('code') else len(dag.get('steps', []))} step(s) for {task}")

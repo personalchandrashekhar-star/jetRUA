@@ -81,7 +81,7 @@ def detect_provider(paste: str) -> tuple[str, str, str]:
     low = s.lower()
     if low in ("ultra", "agy", "gemini-ultra", "gemini-cli"):
         return "ultra", "ultra", PROVIDER_DEFAULTS["ultra"][1]
-    if low in ("ollama", "local", "vllm"):
+    if low in ("ollama", "local", "vllm", "moondream", "moondream2", "qwen-vl", "qwen2.5vl", "qwen3-vl"):
         return "local", "ollama", PROVIDER_DEFAULTS["local"][1]
     if s.startswith(("http://", "https://")):
         url = s.rstrip("/")
@@ -102,7 +102,9 @@ def detect_provider(paste: str) -> tuple[str, str, str]:
 def connect(paste: str, model: str | None = None, env_path: Path = ENV_PATH) -> dict[str, Any]:
     """Configure any LLM from ONE pasted key/URL and persist safely to gitignored .env."""
     prov, key, base_url = detect_provider(paste)
-    mdl = model or PROVIDER_DEFAULTS[prov][0]
+    low_p = paste.strip().lower()
+    preset_mdl = "moondream:latest" if low_p.startswith("moondream") else ("qwen2.5vl:3b" if low_p in ("qwen-vl", "qwen2.5vl", "qwen3-vl") else None)
+    mdl = model or preset_mdl or PROVIDER_DEFAULTS[prov][0]
     os.environ["JETRUA_PROVIDER"] = prov
     os.environ["JETRUA_MODEL"] = mdl
     os.environ["JETRUA_BASE_URL"] = base_url
@@ -161,11 +163,12 @@ def call_configured_llm(
     if prov == "ultra" or not key:
         return None
     b64 = base64.b64encode(jpg_bytes).decode() if jpg_bytes else ""
+    mime = "image/webp" if (jpg_bytes and len(jpg_bytes) >= 12 and jpg_bytes[:4] == b"RIFF" and jpg_bytes[8:12] == b"WEBP") else "image/jpeg"
 
     if prov == "gemini":
         gem_key = os.environ.get("GEMINI_API_KEY") or key
         gem_base = validate_endpoint_url("gemini", PROVIDER_DEFAULTS["gemini"][1])
-        parts: list[dict[str, Any]] = ([{"inline_data": {"mime_type": "image/jpeg", "data": b64}}] if b64 else []) + [{"text": user_prompt}]
+        parts: list[dict[str, Any]] = ([{"inline_data": {"mime_type": mime, "data": b64}}] if b64 else []) + [{"text": user_prompt}]
         body = json.dumps({
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"parts": parts}],
@@ -185,7 +188,7 @@ def call_configured_llm(
     if prov == "anthropic":
         ant_url = validate_endpoint_url("anthropic", PROVIDER_DEFAULTS["anthropic"][1])
         content: list[dict[str, Any]] = (
-            [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}] if b64 else []
+            [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}}] if b64 else []
         ) + [{"type": "text", "text": user_prompt}]
         body = json.dumps({"model": mdl, "max_tokens": 512, "temperature": 0.0, "system": system_prompt,
                            "messages": [{"role": "user", "content": content}]}).encode()
@@ -203,7 +206,7 @@ def call_configured_llm(
     checked_url = validate_endpoint_url(prov, PROVIDER_DEFAULTS[prov][1] if prov in ("openai", "openrouter") else base_url)
     msg_parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
     if b64:
-        msg_parts.insert(0, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        msg_parts.insert(0, {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
     headers = {"Content-Type": "application/json"}
     if prov in ("openai", "openrouter") or (prov == "local" and key not in ("local", "ollama") and not key.startswith(("AIza", "sk-ant-", "sk-or-", "sk-proj-"))):
         headers["Authorization"] = f"Bearer {key}"

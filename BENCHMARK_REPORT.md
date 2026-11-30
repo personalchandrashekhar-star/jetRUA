@@ -10,16 +10,16 @@ Evaluated across **60 deterministic episodes** (`4 tasks × 3 bumped camera rigs
 
 | Metric (`artifacts/tier2_eval.json`) | **`Ep 1` Cold** (`12` eps) | **`Ep 5` Calibrated** (`12` eps) | Overall (`60` eps) |
 | :--- | :---: | :---: | :---: |
-| **Sim Solve Rate** | `83.3%` (`10 / 12`) | **`91.7%`** (`11 / 12`) | **`80.0%`** (`48 / 60`) |
-| **50 Hz Sim Motion Time** | `15.64 s` (`0 / 12` Canary) | **`13.10 s`** (`10 / 12` Canary `single_flyby`) | `< 0.6 s` CPU compute / ep |
-| **Canary Promotion Gate** | `0 / 12` (`>= 3` triangulated grasps req.) | `10 / 12` promoted (`0.22 m/s`) | Automatic rollback on miss |
-| **Runtime Footprint** | `728.6 MB` peak RAM / `0.0 MB` VRAM | `728.6 MB` peak RAM / **`0.0 MB` VRAM** | 100% CPU runtime |
+| **Sim Solve Rate** | `83.3%` (`10 / 12`) | **`91.7%`** (`11 / 12`) | **`85.0%`** (`51 / 60`) |
+| **50 Hz Sim Motion Time** | `14.13 s` (`0 / 12` Canary) | **`13.91 s`** (`11.75 s` on Ep 4, `10 / 12` Canary) | `< 0.6 s` CPU compute / ep |
+| **Canary Promotion Gate** | `0 / 12` (`>= 3` triangulated grasps req.) | `10 / 12` promoted (`0.155 m/s` + `joint_sag_rad`) | Automatic rollback on miss |
+| **Runtime Footprint** | `956.1 MB` peak RAM / `0.0 MB` VRAM | `956.1 MB` peak RAM / **`0.0 MB` VRAM** | 100% CPU runtime |
 
 ### Per-Task Breakdown (`60/60` episodes)
 - `so101_push_sweep`: Ep 1 `3/3` → Ep 5 `3/3`, overall `15/15` (`100.0%`)
 - `so101_pick_place`: Ep 1 `3/3` → Ep 5 `3/3`, overall `14/15` (`93.3%`)
+- `so101_sort_two`: Ep 1 `2/3` → Ep 5 `3/3`, overall `11/15` (`73.3%`)
 - `so101_stack_cubes`: Ep 1 `2/3` → Ep 5 `2/3`, overall `11/15` (`73.3%`)
-- `so101_sort_two`: Ep 1 `2/3` → Ep 5 `3/3`, overall `8/15` (`53.3%`)
 
 ---
 
@@ -27,9 +27,9 @@ Evaluated across **60 deterministic episodes** (`4 tasks × 3 bumped camera rigs
 
 | Simulated Suite / Robot | Script & Artifact | Episodes | Pass Rate | Motion / Compute Time | Notes |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Bimanual `i2rt_yam` (`packing` + `shape_sorting`)** | `benchmarks/run_yam_eval.py` → `artifacts/yam_eval.json` | `20` | **`95.0%` (`19/20`)** | `5.16 s` sim motion (`0.51 s` CPU) | `10/10` packing + `9/10` shape sorting over `±2.5–3.0 cm` randomized spawns (`top_cam` + dual wrist cams + `mink` QP IK) |
+| **Bimanual `i2rt_yam` (`packing` + `shape_sorting`)** | `benchmarks/run_yam_eval.py` → `artifacts/yam_eval.json` | `20` | **`95.0%` (`19/20`)** | `5.16 s` sim motion (`0.51 s` CPU) | `10/10` packing + `9/10` shape sorting over `±2.5–3.0 cm` randomized spawns (`top_cam` + dual wrist cams + lazy `mink` QP IK) |
 | **Seeed `reBot` B601 (`6-DoF` MuJoCo IK Preview)** | `tests/test_universal.py::test_rebot_b601_pick_and_place` | `1` (CI) | **`100%` (`1/1`)** | `13.44 s` sim motion | `mink` QP IK (`solver="daqp"`, `1.15 rad/s` cap) + RGB `top_cam` grasp, stack, push & tray ops |
-| **SO-101 Tier-0 Offline 4-Task Gate** | `tests/test_tier0_bench.py` → `artifacts/tier0_bench.json` | `80` | **`82.5%` (`66/80`)** | `7.34s–26.01s` sim motion | `20/20` pick-place, `17/20` stack, `17/20` sweep, `12/20` sort-two under `±2 cm / ±3.5°` camera DR |
+| **SO-101 Tier-0 Offline 4-Task Gate** | `tests/test_tier0_bench.py` → `artifacts/tier0_bench.json` | `80` | **`92.5%` (`74/80`)** | `7.34s–23.83s` sim motion | **`20/20` pick-place, `20/20` sort-two** (parallel C++ `mujoco.rollout` CEM singulation), `17/20` stack, `17/20` sweep under `±2 cm / ±3.5°` camera DR |
 | **SO-101 Red-Team Adversarial DR** | `tests/test_redteam_dr.py` | `16` | **CI-verified** | `< 15 s` batch CPU | High glare (`0.92` spec), low friction (`0.40`), `±2 cm / ±3.5°` camera bump + touching spawns |
 
 ---

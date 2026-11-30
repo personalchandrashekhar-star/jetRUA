@@ -222,7 +222,10 @@ def load_priors(path: Path) -> dict[str, Any]:
         return json.loads(path.read_text())
     return {
         "version": 1,
-        "active": {"cam_xy_residual_m": [0.0, 0.0], "cruise_speed_mps": 0.135, "parallax_mode": "two_stop", "episodes_calibrated": 0, "residual_std_m": 1.0, "residual_history": []},
+        "active": {
+            "cam_xy_residual_m": [0.0, 0.0], "joint_sag_rad": [], "cruise_speed_mps": 0.135,
+            "parallax_mode": "two_stop", "episodes_calibrated": 0, "residual_std_m": 1.0, "residual_history": [],
+        },
         "last_good_snapshot": {}, "canary": {"promoted": False, "rollback_count": 0, "last_event": "init"},
     }
 
@@ -310,6 +313,18 @@ class Brain:
                     p["last_good_snapshot"] = copy.deepcopy(act)
                     act["parallax_mode"], act["cruise_speed_mps"] = "single_flyby", 0.155
                     can["promoted"], can["last_event"] = True, "promoted"
+            sags = [
+                np.asarray(gh["joint_sag_rad"], dtype=np.float64)
+                for gh in spine_res.get("grasp_history", [])
+                if gh.get("held") and isinstance(gh.get("joint_sag_rad"), list) and len(gh["joint_sag_rad"]) > 0
+            ]
+            if sags:
+                mean_sag = np.mean(np.stack(sags, axis=0), axis=0)
+                prev_sag = np.asarray(act.get("joint_sag_rad") or np.zeros_like(mean_sag), dtype=np.float64)
+                if prev_sag.shape != mean_sag.shape:
+                    prev_sag = np.zeros_like(mean_sag)
+                upd_sag = np.clip(0.6 * prev_sag + 0.4 * mean_sag, -0.08, 0.08)
+                act["joint_sag_rad"] = [round(float(v), 5) for v in upd_sag]
             save_priors(self.priors_path, p)
             return p
 

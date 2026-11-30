@@ -17,9 +17,9 @@
 
 ## Why jetRUA
 
-- **Single-call Turn-0 Python (`robo.*`) or JSON DAG, local 50 Hz loop:** Query any VLM once at Turn 0 to emit either AST-sandboxed Python (`robo.find`, `robo.pose`, `robo.grasp`, `if/else` retries) or open-vocabulary `box_2d` steps, waking the VLM a second time only if `robo.escalate()` fires—zero runtime GPU VRAM.
-- **Depth-free wrist parallax & `priors.json`:** Two-height wrist views triangulate object height from RGB alone, while encoder positions at grasp update camera XY offsets across runs.
-- **Kinematic receipts & contact preflight:** Every motion checks table/arm collisions in a shadow `MjData` twin and returns structured `{ok, ik_err_mm, collision, jaw_deg, held}` receipts; missed grasps retry in-place above the target.
+- **Single-call Turn-0 Python (`robo.*`) or JSON DAG, local 50 Hz loop:** Query any VLM once at Turn 0 (`3.6×` smaller `384×384` WebP for `2B` local VLMs like `moondream` / `qwen2.5vl:3b`, or `512×512` JPEG for cloud VLMs) to emit AST-sandboxed Python or `box_2d` steps, waking the VLM a second time only if `robo.escalate()` fires—`0 MB` runtime GPU VRAM.
+- **Parallel shadow-twin CEM (`mujoco.rollout` / `mujoco-warp`) & contact receipts:** Rolls out 12+ candidate singulation/push strokes in parallel via C++ `mujoco.rollout` (`~26 ms`, `0` new deps; auto-upgrades to `mujoco-warp` on CUDA), checks trajectory waypoints & RGB keepouts in `d_sandbox`, and returns `{ok, ik_err_mm, collision, jaw_deg, held}` receipts.
+- **Zero-weight `cv2.grabCut` silhouettes + wrist parallax + `priors.json`:** `128×128` ROI GrabCut extracts object silhouettes and medial-axis pinch yaw inside Turn-0 `box_2d` boxes (`~15 ms`, `0 MB` weights instead of `2.5 GB` SAM2), while grasp encoders calibrate both camera XY drift and servo `joint_sag_rad` compliance across runs.
 - **Native viewer (`jetrua`):** Opens a port-agnostic desktop window that auto-discovers cameras and serial arms, mutes unused streams, re-probes hardware every 30s, and saves trajectories.
 
 ## Quickstart
@@ -62,16 +62,16 @@ Closed-loop `mink` QP inverse kinematics picking randomized red and blue cubes i
   <img src="./docs/assets/demo_rebot.gif" alt="jetRUA Seeed reBot B601 MuJoCo IK pick and place preview" width="100%">
 </p>
 
-| **Bimanual YAM (`95.0%` · `19/20`)** | **SO-101 Camera-Bumped 4-Task DR (`82.5%` · `66/80`, `20/20` Pick-Place)** |
+| **Bimanual YAM (`95.0%` · `19/20`)** | **SO-101 Camera-Bumped 4-Task DR (`92.5%` · `74/80`, `20/20` Sort & Pick)** |
 | :---: | :---: |
-| Dual 6-DoF arms via `top_cam` + dual wrist cams ([▶ MP4](./docs/demos/bimanual_yam_packing.mp4)) | `±2 cm / ±3.5°` camera jitter solved via 2-height wrist parallax ([▶ MP4](./docs/demos/so101_pick_place.mp4)) |
+| Dual 6-DoF arms via `top_cam` + dual wrist cams ([▶ MP4](./docs/demos/bimanual_yam_packing.mp4)) | `±2 cm / ±3.5°` camera jitter + parallel `mujoco.rollout` singulation ([▶ MP4](./docs/demos/so101_pick_place.mp4)) |
 | <img src="./docs/assets/demo_bimanual_yam.gif" alt="Bimanual YAM demo" width="100%"> | <img src="./docs/assets/demo_pick_place.gif" alt="SO-101 pick-place demo" width="100%"> |
 
 ---
 
 ## Self-Calibration Across Episodes (MuJoCo DR)
 
-Across 60 deterministic episodes (`3` bumped rigs × `4` tasks × `5` sequential episodes) with `±2 cm / ±3.5°` camera perturbations and zero depth sensors, `priors.json` updates camera XY offsets from triangulated grasp encoders and promotes `single_flyby` speed-ups once `>= 3` consistent grasps accumulate (`83.3%` / `15.64 s` cold on Ep 1 → `91.7%` / `13.10 s` by Ep 5; see [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)):
+Across 60 deterministic episodes (`3` bumped rigs × `4` tasks × `5` sequential episodes) with `±2 cm / ±3.5°` camera perturbations and zero depth sensors, `priors.json` updates camera XY offsets + joint-sag compliance from triangulated grasp encoders and promotes `single_flyby` speed-ups once `>= 3` consistent grasps accumulate (`83.3%` cold on Ep 1 → `91.7%` by Ep 5, `85.0%` overall; see [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)):
 
 <p align="center">
   <img src="./docs/assets/learning_curve.svg" alt="jetRUA Ep 1 to Ep 5 self-calibrating learning curve in MuJoCo DR" width="100%">

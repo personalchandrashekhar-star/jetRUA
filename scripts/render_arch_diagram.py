@@ -228,22 +228,22 @@ def _build_html() -> str:
       </div>
       <div class="stages">
         <div class="stage">
-          <span class="st-name">RGB OBBs + 2-Stop Wrist Parallax</span>
-          <span class="st-tag">RGB-only &lt;2 mm</span>
+          <span class="st-name">RGB OBBs + GrabCut box_2d + Wrist Parallax</span>
+          <span class="st-tag">0 MB weights · &lt;2 mm</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage">
-          <span class="st-name">Trajectory &amp; Keepout Dry-Run (d_sandbox)</span>
-          <span class="st-tag">waypoint + contact check</span>
+          <span class="st-name">Parallel Shadow CEM (mujoco.rollout / Warp)</span>
+          <span class="st-tag">12-cand rollout + contacts</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage">
-          <span class="st-name">5/6-DoF IK + Kinematic Receipts</span>
-          <span class="st-tag">mink QP / DLS</span>
+          <span class="st-name">5/6-DoF IK + Sag-Compensated Receipts</span>
+          <span class="st-tag">lazy mink QP / DLS</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage spine">
-          <span class="st-name">50 Hz Joint Control + In-Place Retry</span>
+          <span class="st-name">50 Hz Joint Control + Multi-Goal Recovery</span>
           <span class="st-tag">local CPU verify</span>
         </div>
       </div>
