@@ -177,6 +177,10 @@ class ViewerRuntime:
                             except Exception:
                                 pass
                         new_cap = cv2.VideoCapture(idx)
+                        try:
+                            new_cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                        except Exception:
+                            pass
                         ok, bgr = (new_cap.read() if new_cap.isOpened() else (False, None))
                         if ok and bgr is not None:
                             self.frames[cid] = _crop_16x9_resize(bgr, 640, 360)
@@ -389,8 +393,13 @@ class ViewerRuntime:
         class _Bridge:
             def __init__(self, rt: ViewerRuntime) -> None:
                 self.rt = rt
+                self._last_act_ts = 0.0
 
             def get_observation(self) -> dict[str, Any]:
+                # Let UVC camera reader flush 1-2 post-motion frames when querying settled pose
+                since_act = time.perf_counter() - self._last_act_ts
+                if 0.0 < since_act < 0.055:
+                    time.sleep(0.055 - since_act)
                 obs: dict[str, Any] = {}
                 with self.rt.lock:
                     for j in JOINTS:
@@ -413,6 +422,7 @@ class ViewerRuntime:
                         self.rt.hw_bot.bus.write("Goal_Position", j, val, normalize=self.rt.hw_calibrated)
                         q_deg.append(round(val, 2))
                 steps_rec.append({"t_s": round(time.perf_counter() - t0, 4), "q_deg": q_deg})
+                self._last_act_ts = time.perf_counter()
                 time.sleep(0.02)
                 return action
 

@@ -83,6 +83,9 @@ class RoboProxy:
             zc = h.removeprefix("zone_")
             return next((o for o in obbs if o.get("kind") == "zone" and str(o.get("color", "")).lower() == zc), None)
         fg = [o for o in obbs if o.get("kind") in ("cube", "object")]
+        by_id = next((o for o in obbs if str(o.get("id", "")) == h), None)
+        if by_id is not None:
+            return by_id
         for pool in (fg, obbs):
             hit = max((o for o in pool if str(o.get("color", "")).lower() == h or str(o.get("kind", "")).lower() == h), key=lambda o: float(o.get("area", 0)), default=None)
             if hit is not None:
@@ -94,18 +97,18 @@ class RoboProxy:
             obb = self._find_obb(target_or_xyz)
             if obb is None:
                 raise ValueError(f"target_not_found:{target_or_xyz}")
-            xyz, yaw, hint, is_bin = self._resolve_target(obb, for_pick=for_pick)
-            return xyz, yaw, hint or target_or_xyz, is_bin
+            return self._resolve_target(obb, for_pick=for_pick)
         if isinstance(target_or_xyz, dict):
             kind = str(target_or_xyz.get("kind") or target_or_xyz.get("k") or "")
             hint = "bin" if kind == "bin" else (target_or_xyz.get("color") or target_or_xyz.get("c"))
             if for_pick and hint == "bin":
                 raw = target_or_xyz.get("rim_xyz") or target_or_xyz.get("rim") or [target_or_xyz["xyz"][0], target_or_xyz["xyz"][1] - 0.050, 0.020]
                 yaw = float(target_or_xyz.get("rim_yaw", target_or_xyz.get("ry", 1.571)))
-                return self._clamp(raw), yaw, "bin", True
+                return self._clamp(raw), yaw, "bin", True, False
             yaw = float(target_or_xyz.get("yaw", target_or_xyz.get("y", 0.0)))
-            return self._clamp(target_or_xyz["xyz"]), yaw, (str(hint) if hint else None), (hint == "bin")
-        return self._clamp(target_or_xyz), 0.0, None, False
+            w90 = bool(target_or_xyz.get("wrap_mod90", target_or_xyz.get("w90", kind == "cube")))
+            return self._clamp(target_or_xyz["xyz"]), yaw, (str(hint) if hint else None), (hint == "bin"), w90
+        return self._clamp(target_or_xyz), 0.0, None, False, True
 
     def obbs(self) -> list[dict[str, Any]]:
         self._tick()
@@ -138,10 +141,10 @@ class RoboProxy:
 
     def pick(self, target_or_xyz: Any, yaw: float = 0.0, pitch_deg: float | None = None, parallax: bool = True, wrap_mod90: bool | None = None) -> dict[str, Any]:
         self._tick()
-        xyz, obb_yaw, hint, is_bin = self._resolve_target(target_or_xyz, for_pick=True)
+        xyz, obb_yaw, hint, is_bin, obb_w90 = self._resolve_target(target_or_xyz, for_pick=True)
         use_yaw = obb_yaw if (isinstance(target_or_xyz, (dict, str)) and yaw == 0.0) else float(yaw)
         use_parallax = False if is_bin else bool(parallax)
-        use_wrap = False if is_bin else (True if wrap_mod90 is None else bool(wrap_mod90))
+        use_wrap = False if is_bin else (obb_w90 if wrap_mod90 is None else bool(wrap_mod90))
         pitch = None if pitch_deg is None else float(np.deg2rad(float(pitch_deg)))
         held, ref_xyz = self.spine.pick(
             xyz, use_yaw, eyes=self.eyes, target_hint=hint, parallax=use_parallax,
@@ -153,7 +156,7 @@ class RoboProxy:
 
     def place(self, target_or_xyz: Any, yaw: float = 0.0, pitch_deg: float | None = None, stack_align: bool = False) -> dict[str, Any]:
         self._tick()
-        xyz, obb_yaw, hint, is_bin = self._resolve_target(target_or_xyz, for_pick=False)
+        xyz, obb_yaw, hint, is_bin, _ = self._resolve_target(target_or_xyz, for_pick=False)
         if is_bin or hint == "bin":
             xyz[2] = max(float(xyz[2]), 0.036)
         if stack_align:

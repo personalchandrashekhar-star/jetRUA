@@ -45,11 +45,14 @@ class Eyes:
         lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
         lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(lab[:, :, 0])
         hsv = cv2.cvtColor(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), cv2.COLOR_RGB2HSV)
-        r_m = cv2.inRange(hsv, (0, 55, 45), (12, 255, 255)) | cv2.inRange(hsv, (166, 55, 45), (180, 255, 255))
-        b_m = cv2.inRange(hsv, (96, 80, 45), (134, 255, 255)) | cv2.inRange(hsv, (85, 24, 190), (134, 90, 255))
-        y_m, g_m = cv2.inRange(hsv, (18, 95, 70), (38, 255, 255)), cv2.inRange(hsv, (42, 60, 40), (88, 255, 255))
+        r_m = cv2.inRange(hsv, (0, 55, 45), (10, 255, 255)) | cv2.inRange(hsv, (166, 55, 45), (180, 255, 255))
+        o_m = cv2.inRange(hsv, (10, 75, 55), (17, 255, 255))
+        b_m = cv2.inRange(hsv, (96, 80, 45), (132, 255, 255)) | cv2.inRange(hsv, (85, 24, 190), (132, 90, 255))
+        p_m = cv2.inRange(hsv, (132, 55, 45), (165, 255, 255))
+        y_m = cv2.inRange(hsv, (17, 62, 65), (39, 255, 255))
+        g_m = cv2.inRange(hsv, (42, 60, 40), (88, 255, 255))
         k = np.ones((3, 3), np.uint8)
-        return {c: cv2.morphologyEx(m, cv2.MORPH_OPEN, k) for c, m in (("red", r_m), ("blue", b_m), ("yellow", y_m), ("green", g_m))}
+        return {c: cv2.morphologyEx(m, cv2.MORPH_OPEN, k) for c, m in (("red", r_m), ("orange", o_m), ("blue", b_m), ("purple", p_m), ("yellow", y_m), ("green", g_m))}
 
     def _mk_obb(self, oid: str, col: str, knd: str, rect: Any, area: float, xy: np.ndarray, c_mask: np.ndarray | None = None) -> dict[str, Any]:
         box = cv2.boxPoints(rect)

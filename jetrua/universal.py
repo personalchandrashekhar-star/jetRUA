@@ -694,7 +694,7 @@ class LeRobotAdapter:
         workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
         max_speed_mps: float | None = None, z_floor_m: float = 0.005,
         keepout_boxes: list[tuple[list[float], list[float]]] | None = None,
-        dry_run: bool = False, allow_replan: bool = False,
+        dry_run: bool = False, allow_replan: bool | None = None,
     ) -> None:
         self.robot, self.use_degrees, self.dry_run, self.allow_replan = robot, use_degrees, dry_run, allow_replan
         self.workspace_bounds = workspace_bounds
@@ -764,7 +764,8 @@ class LeRobotAdapter:
         if not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
             dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
         vlm_calls, extra, replan_cb = _vlm_calls(br), [0, 0], None
-        if self.allow_replan or (os.environ.get("REFLEX_VLM_MODE") != "mock" and vlm_calls > 0):
+        replan_on = (os.environ.get("REFLEX_VLM_MODE") != "mock" and vlm_calls > 0) if self.allow_replan is None else bool(self.allow_replan)
+        if replan_on:
             def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
                 t_now, w_now = obs_now["top_rgb"], obs_now["wrist_rgb"]
                 o_now = eyes.extract_top_obbs(t_now) if bool(np.any(t_now > 0)) else []

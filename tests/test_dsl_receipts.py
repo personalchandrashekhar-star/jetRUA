@@ -139,5 +139,11 @@ def test_turn0_python_policy_and_turn1_escalation_live_mujoco() -> None:
             return {"task": "custom", "code": 'robo.escalate("still_stuck")'}
         res3 = spine.execute_dag(esc_dag, eyes=eyes, replan_fn=_replan_escalate)
         assert replan_count[0] == 1 and res3["escalated"] is True and res3["escalate_reason"] == "still_stuck"
+
+        # Verify RoboProxy._resolve_target preserves wrap_mod90=False from elongated non-cube OBBs
+        from reflex.dsl import RoboProxy
+        proxy = RoboProxy(spine, eyes=eyes)
+        _, yaw_b, _, _, w90_b = proxy._resolve_target({"kind": "object", "color": "object", "xyz": [0.22, -0.04, 0.018], "yaw": -0.91, "wrap_mod90": False}, for_pick=True)
+        assert w90_b is False and abs(yaw_b - (-0.91)) < 1e-4
     finally:
         env.close()
