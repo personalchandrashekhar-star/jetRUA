@@ -242,3 +242,72 @@ def test_lerobot_full_arm_physics_pick_place(tmp_path: Path) -> None:
     finally:
         h.close()
         env.close()
+
+
+def test_bare_urdf_autorgging_and_viewer_robot_switch(tmp_path: Path) -> None:
+    import os
+    import time
+    import urllib.request
+    from jetrua.viewer import start_viewer_server
+
+    # 1. Bare URDF with NO <mujoco>, NO actuators, NO cameras, NO objects executes out of the box
+    urdf_file = tmp_path / "bare_arm.urdf"
+    urdf_file.write_text(
+        '<?xml version="1.0"?>\n'
+        '<robot name="test_arm">\n'
+        '  <link name="base_link"><visual><geometry><cylinder radius="0.04" length="0.06"/></geometry></visual></link>\n'
+        '  <link name="link1"><visual><origin xyz="0 0 0.04"/><geometry><capsule radius="0.022" length="0.08"/></geometry></visual></link>\n'
+        '  <link name="link2"><visual><origin xyz="0 0 0.07"/><geometry><box size="0.03 0.03 0.14"/></geometry></visual></link>\n'
+        '  <link name="link3"><visual><origin xyz="0 0 0.07"/><geometry><box size="0.028 0.028 0.14"/></geometry></visual></link>\n'
+        '  <link name="link4"><visual><origin xyz="0 0 0.02"/><geometry><box size="0.03 0.03 0.04"/></geometry></visual></link>\n'
+        '  <joint name="j1" type="revolute"><parent link="base_link"/><child link="link1"/><origin xyz="0 0 0.06"/><axis xyz="0 0 1"/><limit lower="-2.8" upper="2.8" effort="10" velocity="2"/></joint>\n'
+        '  <joint name="j2" type="revolute"><parent link="link1"/><child link="link2"/><origin xyz="0 0 0.08"/><axis xyz="0 1 0"/><limit lower="-2.6" upper="2.6" effort="10" velocity="2"/></joint>\n'
+        '  <joint name="j3" type="revolute"><parent link="link2"/><child link="link3"/><origin xyz="0 0 0.14"/><axis xyz="0 1 0"/><limit lower="-2.6" upper="2.6" effort="10" velocity="2"/></joint>\n'
+        '  <joint name="j4" type="revolute"><parent link="link3"/><child link="link4"/><origin xyz="0 0 0.14"/><axis xyz="0 1 0"/><limit lower="-2.6" upper="2.6" effort="10" velocity="2"/></joint>\n'
+        '</robot>\n'
+    )
+    h = jetrua.from_robot(urdf_file)
+    try:
+        res = h.run("pick blue cube into bin")
+        assert res.success is True and "urdf" in res.robot, res.details
+        m, d = h.backend["model"], h.backend["data"]
+        pb = d.xpos[m.body("cube_blue").id]
+        pbin = d.xpos[m.body("bin").id]
+        assert float(np.linalg.norm(pb[:2] - pbin[:2])) < 0.08, f"blue={pb.tolist()} bin={pbin.tolist()}"
+    finally:
+        h.close()
+
+    # 2. ViewerRuntime /api/robot switches to rebot and executes selective instruction while streaming + recording
+    prev = os.environ.get("REFLEX_VLM_MODE")
+    os.environ["REFLEX_VLM_MODE"] = "mock"
+    srv, rt, url = start_viewer_server(port=0, probe_hw=False)
+    try:
+        def _post(path: str, body: dict) -> dict:
+            req = urllib.request.Request(url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=8.0) as r:
+                return json.loads(r.read().decode())
+
+        sw = _post("/api/robot", {"robot": "rebot"})
+        assert sw["sim_robot"] == "rebot" and "rebot · sim" in sw["mode"]
+        top_before = rt.frames["sim_top"].copy()
+
+        _post("/api/prompt", {"prompt": "pick only blue cube into tray"})
+        st = {}
+        for _ in range(120):
+            with urllib.request.urlopen(url + "/api/state", timeout=5.0) as r:
+                st = json.loads(r.read().decode())
+            if not st["busy"] and st["has_trajectory"]:
+                break
+            time.sleep(0.15)
+        assert st["has_trajectory"] is True and rt.last_trajectory is not None
+        assert rt.last_trajectory["mode"] == "sim:rebot"
+        assert rt.last_trajectory["success"] is True, rt.last_trajectory
+        assert rt.last_trajectory["num_steps"] > 5
+        assert not np.array_equal(rt.frames["sim_top"], top_before)
+    finally:
+        srv.shutdown()
+        rt.close()
+        if prev is None:
+            os.environ.pop("REFLEX_VLM_MODE", None)
+        else:
+            os.environ["REFLEX_VLM_MODE"] = prev

@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -579,10 +580,216 @@ def _usda_to_mjcf(usd_path: Path) -> str:
     return (
         f'<mujoco model="usd_{usd_path.stem}"><compiler angle="radian"/><option timestep="0.002" integrator="implicitfast" cone="elliptic" iterations="40"/>'
         f'<worldbody><light pos="0.4 -0.4 1.2" dir="-0.3 0.3 -1"/><geom name="table" type="box" size="0.5 0.5 0.02" pos="0.2 0 -0.02" condim="6" friction="1 0.03 0.005" rgba="0.86 0.80 0.70 1"/>'
-        f'<camera name="top_cam" pos="0.2 0 0.55" xyaxes="0 -1 0 1 0 0" fovy="58"/><body name="cube_red" pos="0.22 -0.03 0.018"><freejoint name="cube_red_jnt"/>'
-        f'<geom name="cube_red_geom" type="box" size="0.018 0.018 0.018" mass="0.03" condim="6" friction="1.8 0.04 0.005" rgba="0.9 0.15 0.15 1"/></body>'
+        f'<camera name="top_cam" pos="0.22 0 0.55" xyaxes="0 -1 0 1 0 0" fovy="58"/>'
+        '<body name="cube_red" pos="0.22 -0.04 0.018"><freejoint name="cube_red_jnt"/>'
+        '<geom name="cube_red_geom" type="box" size="0.018 0.018 0.018" mass="0.03" condim="6" friction="1.8 0.04 0.005" rgba="0.9 0.15 0.15 1"/></body>'
+        '<body name="cube_blue" pos="0.22 0.04 0.018"><freejoint name="cube_blue_jnt"/>'
+        '<geom name="cube_blue_geom" type="box" size="0.018 0.018 0.018" mass="0.03" condim="6" friction="1.8 0.04 0.005" rgba="0.15 0.30 0.90 1"/></body>'
+        '<body name="bin" pos="0.22 0.13 0"><freejoint name="bin_jnt"/>'
+        '<geom type="box" size="0.055 0.055 0.002" pos="0 0 0.002" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
+        '<geom type="box" size="0.002 0.055 0.016" pos="0.053 0 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
+        '<geom type="box" size="0.002 0.055 0.016" pos="-0.053 0 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
+        '<geom type="box" size="0.055 0.002 0.016" pos="0 0.053 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
+        '<geom type="box" size="0.055 0.002 0.016" pos="0 -0.053 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/></body>'
         f'{"".join(nested_open)}{"".join(reversed(nested_close))}</worldbody><actuator>{"".join(acts)}</actuator></mujoco>'
     )
+
+
+def _urdf_to_mjcf(urdf_path: Path) -> str:
+    """Fallback ElementTree URDF-to-MJCF parser when mesh paths or URDF tags prevent direct MjSpec loading."""
+    root = ET.fromstring(urdf_path.read_text(encoding="utf-8", errors="ignore"))
+    links = {el.attrib["name"]: el for el in root.findall("link") if "name" in el.attrib}
+    children_of: dict[str, list[ET.Element]] = {}
+    child_names: set[str] = set()
+    for j in root.findall("joint"):
+        p_el, c_el = j.find("parent"), j.find("child")
+        if p_el is not None and c_el is not None and "link" in p_el.attrib and "link" in c_el.attrib:
+            children_of.setdefault(p_el.attrib["link"], []).append(j)
+            child_names.add(c_el.attrib["link"])
+
+    def _link_geoms(lname: str) -> str:
+        el = links.get(lname)
+        if el is None:
+            return '<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020" mass="0.4" contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>'
+        m_el = el.find("inertial/mass")
+        mass = float(m_el.attrib.get("value", 0.4)) if m_el is not None else 0.4
+        mass = mass if mass > 1e-4 else 0.4
+        geoms: list[str] = []
+        for vis in el.findall("visual") or el.findall("collision"):
+            geom_el = vis.find("geometry")
+            if geom_el is None:
+                continue
+            orig = vis.find("origin")
+            xyz = orig.attrib.get("xyz", "0 0 0") if orig is not None else "0 0 0"
+            ms = f' mass="{mass:.4f}"' if not geoms else ""
+            rgba = 'contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"'
+            if (b := geom_el.find("box")) is not None:
+                sx, sy, sz = [max(0.004, float(v) / 2.0) for v in b.attrib.get("size", "0.04 0.04 0.08").split()[:3]]
+                geoms.append(f'<geom type="box" pos="{xyz}" size="{sx:.4f} {sy:.4f} {sz:.4f}"{ms} {rgba}/>')
+            elif (cy := geom_el.find("cylinder")) is not None:
+                r, h = float(cy.attrib.get("radius", 0.022)), float(cy.attrib.get("length", 0.08)) / 2.0
+                geoms.append(f'<geom type="cylinder" pos="{xyz}" size="{r:.4f} {h:.4f}"{ms} {rgba}/>')
+            elif (sp := geom_el.find("sphere")) is not None:
+                geoms.append(f'<geom type="sphere" pos="{xyz}" size="{float(sp.attrib.get("radius", 0.025)):.4f}"{ms} {rgba}/>')
+            else:
+                geoms.append(f'<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020"{ms} {rgba}/>')
+        return "".join(geoms) or f'<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020" mass="{mass:.4f}" contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>'
+
+    def _build_body(lname: str, j_el: ET.Element | None = None) -> str:
+        pos, euler, j_xml = "0 0 0", "0 0 0", ""
+        if j_el is not None:
+            orig = j_el.find("origin")
+            if orig is not None:
+                pos = orig.attrib.get("xyz", "0 0 0")
+                euler = orig.attrib.get("rpy", "0 0 0")
+            jtype = j_el.attrib.get("type", "revolute")
+            if jtype != "fixed":
+                jn = j_el.attrib.get("name", f"j_{lname}")
+                ax = j_el.find("axis").attrib.get("xyz", "0 0 1") if j_el.find("axis") is not None else "0 0 1"
+                lim = j_el.find("limit")
+                lo, hi = (float(lim.attrib.get("lower", -2.8)), float(lim.attrib.get("upper", 2.8))) if lim is not None else (-2.8, 2.8)
+                if lo >= hi:
+                    lo, hi = -2.8, 2.8
+                mj_t = "slide" if jtype == "prismatic" else "hinge"
+                j_xml = f'<joint name="{jn}" type="{mj_t}" axis="{ax}" range="{lo:.4f} {hi:.4f}" damping="0.5"/>'
+        kids = "".join(_build_body(cj.find("child").attrib["link"], cj) for cj in children_of.get(lname, []))
+        return f'<body name="{lname}" pos="{pos}" euler="{euler}">{j_xml}{_link_geoms(lname)}{kids}</body>'
+
+    roots = [ln for ln in links if ln not in child_names] or (list(links)[:1])
+    bodies_xml = "".join(_build_body(r) for r in roots)
+    return f'<mujoco model="urdf_{urdf_path.stem}"><compiler angle="radian" eulerseq="xyz"/><worldbody>{bodies_xml}</worldbody></mujoco>'
+
+
+def _add_pos_actuator(spec: mujoco.MjSpec, name: str, joint: str, lo: float, hi: float, kp: float = 140.0, kv: float = 14.0) -> None:
+    act = spec.add_actuator(name=name, target=joint, trntype=mujoco.mjtTrn.mjTRN_JOINT)
+    act.dyntype = mujoco.mjtDyn.mjDYN_NONE
+    act.gaintype = mujoco.mjtGain.mjGAIN_FIXED
+    act.biastype = mujoco.mjtBias.mjBIAS_AFFINE
+    act.gainprm[0] = kp
+    act.biasprm[1] = -kp
+    act.biasprm[2] = -kv
+    act.ctrllimited = mujoco.mjtLimited.mjLIMITED_TRUE
+    act.ctrlrange = [float(lo), float(hi)]
+
+
+def _rig_custom_spec(spec: mujoco.MjSpec) -> mujoco.MjSpec:
+    """Auto-rig bare URDF/XML MjSpec with actuators, gripper/site/wrist_cam, top_cam, table, and objects."""
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+    spec.option.iterations = max(int(spec.option.iterations), 40)
+    for b in spec.bodies:
+        if b.name != "world" and b.mass <= 0 and all((np.isnan(g.mass) or g.mass <= 0) and (np.isnan(g.density) or g.density <= 0) for g in b.geoms):
+            b.mass, b.inertia, b.explicitinertial = 0.4, [0.001, 0.001, 0.001], True
+
+    if len(spec.actuators) == 0:
+        for j in spec.joints:
+            if j.type in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE) and j.name:
+                lo, hi = (float(j.range[0]), float(j.range[1])) if j.range[0] < j.range[1] else (-3.1416, 3.1416)
+                _add_pos_actuator(spec, j.name, j.name, lo, hi)
+
+    if len(spec.excludes) == 0:
+        for b in spec.bodies:
+            if b.name != "world" and b.parent and b.parent.name != "world" and b.name and b.parent.name:
+                spec.add_exclude(bodyname1=b.parent.name, bodyname2=b.name)
+
+    def _depth(body: Any) -> int:
+        d = 0
+        while body.parent and body.parent.name != "world":
+            body = body.parent
+            d += 1
+        return d
+
+    arm_bodies = [
+        b for b in spec.bodies
+        if b.name != "world" and any(j.type in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE) for j in b.joints)
+    ]
+    if len(spec.sites) == 0 and arm_bodies:
+        leaf = max(arm_bodies, key=_depth)
+        z_max = 0.0
+        for g in leaf.geoms:
+            if any(abs(v) > 1e-6 for v in g.fromto):
+                z_max = max(z_max, float(g.fromto[2]), float(g.fromto[5]))
+            else:
+                hz = float(g.size[2]) if g.type == mujoco.mjtGeom.mjGEOM_BOX else (float(g.size[1]) if g.type in (mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_CYLINDER) else float(g.size[0]))
+                z_max = max(z_max, float(g.pos[2]) + hz)
+        ee_z = float(np.clip(z_max if z_max > 0.01 else 0.06, 0.02, 0.25))
+        has_grip = any("grip" in j.name.lower() or "finger" in j.name.lower() for j in spec.joints if j.name)
+        has_wcam = any("wrist" in c.name.lower() for c in spec.cameras if c.name)
+        if not has_grip:
+            ee = leaf.add_body(name="ee_gripper", pos=[0.0, 0.0, ee_z])
+            palm = ee.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.012, 0.036, 0.008], pos=[0.0, 0.0, 0.008], mass=0.08, rgba=[0.2, 0.2, 0.25, 1.0])
+            palm.contype = palm.conaffinity = 0
+            ee.add_site(name="tcp_site", pos=[0.0, 0.0, 0.050], size=[0.008, 0.008, 0.008])
+            if not has_wcam:
+                wc = ee.add_camera(name="wrist_cam", pos=[0.03, 0.0, 0.02], fovy=60.0)
+                wc.alt.type = mujoco.mjtOrientation.mjORIENTATION_XYAXES
+                wc.alt.xyaxes = [0.0, -1.0, 0.0, 0.3, 0.0, 0.95]
+            for side, sy, ax in (("grip_left", 0.030, [0.0, -1.0, 0.0]), ("grip_right", -0.030, [0.0, 1.0, 0.0])):
+                fb = ee.add_body(name=f"{side}_body", pos=[0.0, sy, 0.016])
+                fb.add_joint(name=side, type=mujoco.mjtJoint.mjJNT_SLIDE, axis=ax, range=[0.0, 0.030], damping=1.0)
+                fg = fb.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.010, 0.004, 0.024], pos=[0.0, 0.0, 0.024], mass=0.03, rgba=[0.15, 0.15, 0.2, 1.0])
+                fg.condim, fg.friction = 6, [2.2, 0.05, 0.01]
+                _add_pos_actuator(spec, side, side, 0.0, 0.030, kp=150.0, kv=10.0)
+        else:
+            leaf.add_site(name="tcp_site", pos=[0.0, 0.0, ee_z], size=[0.008, 0.008, 0.008])
+            if not has_wcam:
+                wc = leaf.add_camera(name="wrist_cam", pos=[0.03, 0.0, ee_z], fovy=60.0)
+                wc.alt.type = mujoco.mjtOrientation.mjORIENTATION_XYAXES
+                wc.alt.xyaxes = [0.0, -1.0, 0.0, 0.3, 0.0, 0.95]
+
+    if "top_cam" not in {c.name for c in spec.cameras}:
+        spec.worldbody.add_light(pos=[0.4, -0.4, 1.2], dir=[-0.3, 0.3, -1.0])
+        if "table" not in {g.name for g in spec.geoms}:
+            tg = spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.5, 0.5, 0.02], pos=[0.2, 0.0, -0.02], rgba=[0.86, 0.80, 0.70, 1.0])
+            tg.condim, tg.friction = 6, [1.0, 0.03, 0.005]
+        tc = spec.worldbody.add_camera(name="top_cam", pos=[0.22, 0.0, 0.55], fovy=58.0)
+        tc.alt.type = mujoco.mjtOrientation.mjORIENTATION_XYAXES
+        tc.alt.xyaxes = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0]
+
+    if not any(j.type == mujoco.mjtJoint.mjJNT_FREE for j in spec.joints):
+        for cname, pos, rgba in (
+            ("cube_red", [0.22, -0.04, 0.018], [0.9, 0.15, 0.15, 1.0]),
+            ("cube_blue", [0.22, 0.04, 0.018], [0.15, 0.30, 0.90, 1.0]),
+        ):
+            cb = spec.worldbody.add_body(name=cname, pos=pos)
+            cb.add_freejoint(name=f"{cname}_jnt")
+            cg = cb.add_geom(name=f"{cname}_geom", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.018, 0.018, 0.018], mass=0.03, rgba=rgba)
+            cg.condim, cg.friction = 6, [1.8, 0.04, 0.005]
+        bb = spec.worldbody.add_body(name="bin", pos=[0.22, 0.13, 0.0])
+        bb.add_freejoint(name="bin_jnt")
+        for sz, gp in (
+            ([0.055, 0.055, 0.002], [0.0, 0.0, 0.002]),
+            ([0.002, 0.055, 0.016], [0.053, 0.0, 0.016]),
+            ([0.002, 0.055, 0.016], [-0.053, 0.0, 0.016]),
+            ([0.055, 0.002, 0.016], [0.0, 0.053, 0.016]),
+            ([0.055, 0.002, 0.016], [0.0, -0.053, 0.016]),
+        ):
+            bg = bb.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=sz, pos=gp, mass=0.02, rgba=[0.16, 0.65, 0.28, 1.0])
+            bg.condim, bg.friction = 6, [1.8, 0.04, 0.005]
+    return spec
+
+
+def _load_custom_mjcf_or_urdf(p: Path) -> mujoco.MjModel:
+    """Load any .urdf or .xml file, auto-rigging missing actuators, gripper, cameras, table & objects."""
+    if p.suffix.lower() == ".urdf":
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        meshes = re.findall(r'<mesh\b[^>]*filename=["\']([^"\']+)["\']', txt)
+        missing_mesh = any(fn.startswith("package://") or not (Path(fn).exists() or (p.parent / fn).exists()) for fn in meshes)
+        spec = None
+        if not missing_mesh:
+            try:
+                if "<mujoco" in txt:
+                    spec = mujoco.MjSpec.from_file(str(p))
+                else:
+                    inj = re.sub(r"(<robot\b[^>]*>)", rf"\1<mujoco><compiler discardvisual='false' meshdir='{p.parent}'/></mujoco>", txt, count=1)
+                    spec = mujoco.MjSpec.from_string(inj)
+            except Exception:
+                spec = None
+        if spec is None:
+            spec = mujoco.MjSpec.from_string(_urdf_to_mjcf(p))
+    else:
+        spec = mujoco.MjSpec.from_file(str(p))
+    return _rig_custom_spec(spec).compile()
 
 
 def load_robot_spec(target: str | Path, tcp_site: str | None = None, wrist_cam: str | None = None, top_cam: str | None = None) -> dict[str, Any]:
@@ -593,12 +800,13 @@ def load_robot_spec(target: str | Path, tcp_site: str | None = None, wrist_cam: 
             env: Any = BimanualYAMArena() if kind == "bimanual_yam" else (SO101BenchEnv("so101_pick_place") if kind == "so101" else RebotArena())
             return {"kind": kind, "env": env, "model": env.model, "tcp_site": spec["tcp_site"], "wrist_cam": spec["wrist_cam"], "top_cam": spec["top_cam"], "arm_joints": list(spec["arm_joints"])}
     p = Path(t_str)
-    m = mujoco.MjModel.from_xml_string(_usda_to_mjcf(p)) if p.suffix.lower() in (".usd", ".usda", ".usdc") else mujoco.MjModel.from_xml_path(str(p))
+    m = mujoco.MjModel.from_xml_string(_usda_to_mjcf(p)) if p.suffix.lower() in (".usd", ".usda", ".usdc") else _load_custom_mjcf_or_urdf(p)
     d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
     jnts = [m.joint(i).name for i in range(m.njnt) if int(m.jnt_type[i]) in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)) and m.joint(i).name and "grip" not in m.joint(i).name.lower() and "finger" not in m.joint(i).name.lower()]
     sites, cams = [m.site(i).name for i in range(m.nsite) if m.site(i).name], [m.camera(i).name for i in range(m.ncam) if m.camera(i).name]
-    return {"kind": f"custom:{p.suffix.lstrip('.') or 'mjcf'}", "path": str(p), "model": m, "data": d, "arm_joints": jnts, "tcp_site": tcp_site or (sites[-1] if sites else ""), "wrist_cam": wrist_cam or next((c for c in cams if "wrist" in c.lower()), cams[-1] if cams else ""), "top_cam": top_cam or next((c for c in cams if "top" in c.lower()), cams[0] if cams else "")}
+    pref_site = next((s for s in ("tcp_site", "grasp_site", "gripperframe") if s in sites), sites[-1] if sites else "")
+    return {"kind": f"custom:{p.suffix.lstrip('.') or 'mjcf'}", "path": str(p), "model": m, "data": d, "arm_joints": jnts, "tcp_site": tcp_site or pref_site, "wrist_cam": wrist_cam or next((c for c in cams if "wrist" in c.lower()), cams[-1] if cams else ""), "top_cam": top_cam or next((c for c in cams if "top" in c.lower()), cams[0] if cams else "")}
 
 
 def from_robot(target: str | Path = "bimanual_yam", tcp_site: str | None = None, wrist_cam: str | None = None, top_cam: str | None = None) -> Harness:
@@ -727,8 +935,9 @@ class LeRobotAdapter:
         return self.robot.send_action(action)
 
     def _resolve_jnt_keys(self, obs: dict[str, Any]) -> list[str]:
-        has_pos, has_bare = any(isinstance(k, str) and k.endswith(".pos") for k in obs), any(j in obs for j in JOINTS)
-        return [f"{j}.pos" if f"{j}.pos" in obs else (j if (j in obs or (has_bare and not has_pos)) else f"{j}.pos") for j in JOINTS]
+        jnames = [*self._spine.cfg.arm_joints, self._spine.cfg.gripper_joint]
+        has_pos, has_bare = any(isinstance(k, str) and k.endswith(".pos") for k in obs), any(j in obs for j in jnames)
+        return [f"{j}.pos" if f"{j}.pos" in obs else (j if (j in obs or (has_bare and not has_pos)) else f"{j}.pos") for j in jnames]
 
     def _sync_from_obs(self, obs: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         q_cur = self._sim_env.data.qpos[self._spine.qadr].copy()
@@ -795,8 +1004,8 @@ class LeRobotAdapter:
         return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
 
 
-def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | None = None) -> RunResult:
-    """Execute honest closed-loop Eyes + Brain + mink QP IK pick/lift/translate on custom MJCF/URDF/USD."""
+def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | None = None, frame_cb: Any = None) -> RunResult:
+    """Execute multi-step closed-loop Eyes + Brain + mink QP IK on custom MJCF/URDF/USD."""
     t0, m = time.perf_counter(), spec["model"]
     d = spec.get("data") or mujoco.MjData(m)
     mujoco.mj_resetData(m, d)
@@ -812,14 +1021,16 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
         return RunResult(False, round(time.perf_counter() - t0, 4), 0, 0, spec["kind"], instruction, [0.0, 0.0], "missing_top_cam")
     w_cam = spec.get("wrist_cam") or ""
     ren = mujoco.Renderer(m, 240, 320)
-    ren.update_scene(d, camera=top_cam)
-    top_rgb = ren.render().copy()
-    if w_cam and mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, w_cam) >= 0:
-        ren.update_scene(d, camera=w_cam)
-        wrist_rgb = ren.render().copy()
-    else:
-        wrist_rgb = np.zeros_like(top_rgb)
-    ren.close()
+    try:
+        ren.update_scene(d, camera=top_cam)
+        top_rgb = ren.render().copy()
+        if w_cam and mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, w_cam) >= 0:
+            ren.update_scene(d, camera=w_cam)
+            wrist_rgb = ren.render().copy()
+        else:
+            wrist_rgb = np.zeros_like(top_rgb)
+    finally:
+        ren.close()
     cid = m.camera(top_cam).id
     br = brain or Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json")
     eyes = Eyes({"width": 320, "height": 240, "top_pos": m.cam_pos[cid], "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"])
@@ -830,17 +1041,20 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
     calls = _vlm_calls(br)
     if is_noop_instruction(instruction):
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} noop_instruction")
-    st0 = next((s for s in dag.get("steps", []) if s.get("op") in ("pick", "push", "sweep", "move")), None)
-    match = next((o for o in obbs if st0 and o["color"] == st0.get("target")), obbs[0] if obbs else None)
-    if st0 is None and match is None:
+    steps = [s for s in dag.get("steps", []) if s.get("op") in ("pick", "place", "move", "push", "sweep", "inspect")]
+    if not steps and not obbs:
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], "target_not_detected_from_rgb")
-    target_xyz = np.array(st0["xyz"] if (st0 and "box_2d" in st0) else (match["xyz"] if match is not None else st0["xyz"]), dtype=np.float64)
-    target_bid = min(free_bids, key=lambda bid: float(np.linalg.norm(d.xpos[bid][:2] - target_xyz[:2])))
-    p0 = d.xpos[target_bid].copy()
+    if not steps:
+        steps = [{"op": "pick", "target": obbs[0]["color"], "xyz": obbs[0]["xyz"]}]
     grip_jnts = [m.joint(i).name for i in range(m.njnt) if m.joint(i).name and ("grip" in m.joint(i).name.lower() or "finger" in m.joint(i).name.lower())]
     freeze_dofs, sid = _collect_freeze_dofs(m), m.site(tcp_site).id
     arm_act_ids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n) for n in arm_jnts]
-    grip_act_ids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n) for n in grip_jnts]
+    grip_act_ids = [aid for n in grip_jnts if (aid := mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n)) >= 0]
+    if grip_act_ids:
+        g_lo, g_hi = float(m.actuator_ctrlrange[grip_act_ids[0], 0]), float(m.actuator_ctrlrange[grip_act_ids[0], 1])
+        grip_open, grip_close = float(np.clip(0.002, g_lo, g_hi)), float(np.clip(0.024, g_lo, g_hi)) if g_hi > 0.005 else g_hi
+    else:
+        grip_open, grip_close = 0.0, 0.0
 
     def solve_ik(xyz: np.ndarray) -> np.ndarray:
         cfg, q0 = mink.Configuration(m), _clip_qpos(m, d.qpos)
@@ -860,30 +1074,96 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
                 break
         return np.array([cfg.q[m.joint(n).qposadr[0]] for n in arm_jnts], dtype=np.float64)
 
-    def step_to(q_arm: np.ndarray, grip_val: float, steps: int = 60) -> None:
+    stride = [0]
+
+    def step_to(q_arm: np.ndarray, grip_val: float, n_steps: int = 60) -> None:
         c0, c1 = d.ctrl.copy(), d.ctrl.copy()
         for aid, val in zip(arm_act_ids, q_arm):
-            if aid >= 0: c1[aid] = val
+            if aid >= 0:
+                c1[aid] = val
         for gid in grip_act_ids:
-            if gid >= 0: c1[gid] = grip_val
-        for i in range(1, steps + 1):
-            s = 0.5 - 0.5 * np.cos(np.pi * i / steps)
+            c1[gid] = grip_val
+        for i in range(1, n_steps + 1):
+            s = 0.5 - 0.5 * np.cos(np.pi * i / n_steps)
             d.ctrl[:] = (1.0 - s) * c0 + s * c1
             mujoco.mj_step(m, d, nstep=3)
+            stride[0] += 1
+            if callable(frame_cb) and stride[0] % 15 == 0:
+                frame_cb(m, d, top_cam, w_cam)
         for _ in range(25):
             d.ctrl[:] = c1
             mujoco.mj_step(m, d, nstep=3)
+            stride[0] += 1
+            if callable(frame_cb) and stride[0] % 15 == 0:
+                frame_cb(m, d, top_cam, w_cam)
 
-    tx, ty, tz = float(target_xyz[0]), float(target_xyz[1]), float(target_xyz[2])
-    step_to(solve_ik(np.array([tx, ty, tz + 0.09])), 0.002, steps=65)
-    q_grasp = solve_ik(np.array([tx, ty, max(0.018, tz)]))
-    step_to(q_grasp, 0.002, steps=65)
-    step_to(q_grasp, 0.020, steps=45)
-    step_to(solve_ik(np.array([tx, ty, tz + 0.10])), 0.020, steps=65)
-    step_to(solve_ik(np.array([tx - 0.04, ty + 0.08, tz + 0.09])), 0.020, steps=65)
-    p1 = d.xpos[target_bid].copy()
-    moved_dz, moved_dxy = float(p1[2] - p0[2]), float(np.linalg.norm(p1[:2] - p0[:2]))
-    return RunResult(bool(moved_dz > 0.025 or moved_dxy > 0.025), round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} src=eyes_top_cam dz={moved_dz:.3f} dxy={moved_dxy:.3f}")
+    if callable(frame_cb):
+        frame_cb(m, d, top_cam, w_cam)
+
+    cur_grip = grip_open
+    p0_map: dict[int, np.ndarray] = {}
+    tracked_bids: list[int] = []
+    for idx, st in enumerate(steps):
+        op = st.get("op", "")
+        xyz = np.array(st.get("xyz") or (obbs[0]["xyz"] if obbs else [0.22, 0.0, 0.04]), dtype=np.float64)
+        tx, ty, tz = float(xyz[0]), float(xyz[1]), float(xyz[2])
+        if op == "pick":
+            if "box_2d" not in st and st.get("target") and st.get("target") != "bin":
+                match = next((o for o in obbs if o["color"] == st.get("target")), None)
+                if match is not None:
+                    tx, ty, tz = float(match["xyz"][0]), float(match["xyz"][1]), float(match["xyz"][2])
+            tbid = min(free_bids, key=lambda bid: float(np.linalg.norm(d.xpos[bid][:2] - np.array([tx, ty]))))
+            if tbid not in p0_map:
+                p0_map[tbid] = d.xpos[tbid].copy()
+                tracked_bids.append(tbid)
+            step_to(solve_ik(np.array([tx, ty, tz + 0.09])), grip_open, n_steps=65)
+            q_grasp = solve_ik(np.array([tx, ty, max(0.018, tz)]))
+            step_to(q_grasp, grip_open, n_steps=65)
+            step_to(q_grasp, grip_close, n_steps=45)
+            cur_grip = grip_close
+            step_to(solve_ik(np.array([tx, ty, tz + 0.10])), grip_close, n_steps=65)
+            next_op = steps[idx + 1].get("op") if idx + 1 < len(steps) else ""
+            if next_op not in ("place", "move"):
+                step_to(solve_ik(np.array([tx - 0.04, ty + 0.08, tz + 0.09])), grip_close, n_steps=65)
+        elif op == "place":
+            pz = max(0.042, tz)
+            step_to(solve_ik(np.array([tx, ty, pz + 0.10])), grip_close, n_steps=65)
+            q_pl = solve_ik(np.array([tx, ty, pz]))
+            step_to(q_pl, grip_close, n_steps=55)
+            step_to(q_pl, grip_open, n_steps=45)
+            cur_grip = grip_open
+            step_to(solve_ik(np.array([tx, ty, pz + 0.10])), grip_open, n_steps=50)
+        elif op == "move":
+            step_to(solve_ik(np.array([tx, ty, tz])), cur_grip, n_steps=60)
+        elif op in ("push", "sweep"):
+            gxyz = np.array(st.get("goal_xyz") or [tx + 0.08, ty, tz], dtype=np.float64)
+            gx, gy, gz = float(gxyz[0]), float(gxyz[1]), float(gxyz[2])
+            tbid = min(free_bids, key=lambda bid: float(np.linalg.norm(d.xpos[bid][:2] - np.array([tx, ty]))))
+            if tbid not in p0_map:
+                p0_map[tbid] = d.xpos[tbid].copy()
+                tracked_bids.append(tbid)
+            d_push = np.array([gx - tx, gy - ty], dtype=np.float64)
+            n_dp = float(np.linalg.norm(d_push))
+            u = d_push / n_dp if n_dp > 1e-4 else np.array([1.0, 0.0])
+            step_to(solve_ik(np.array([tx - 0.04 * u[0], ty - 0.04 * u[1], tz + 0.08])), grip_close, n_steps=50)
+            step_to(solve_ik(np.array([tx - 0.04 * u[0], ty - 0.04 * u[1], max(0.020, tz)])), grip_close, n_steps=50)
+            step_to(solve_ik(np.array([gx, gy, max(0.020, gz)])), grip_close, n_steps=65)
+            step_to(solve_ik(np.array([gx, gy, max(0.020, gz) + 0.08])), grip_open, n_steps=45)
+            cur_grip = grip_open
+        elif op == "inspect":
+            step_to(solve_ik(np.array([tx, ty, max(0.08, tz)])), cur_grip, n_steps=50)
+
+    if callable(frame_cb):
+        frame_cb(m, d, top_cam, w_cam)
+
+    if tracked_bids:
+        moved_dz = max(float(d.xpos[bid][2] - p0_map[bid][2]) for bid in tracked_bids)
+        moved_dxy = max(float(np.linalg.norm(d.xpos[bid][:2] - p0_map[bid][:2])) for bid in tracked_bids)
+        ok = bool(moved_dz > 0.025 or moved_dxy > 0.025)
+    else:
+        moved_dz, moved_dxy = 0.0, 0.0
+        ok = bool(steps)
+    return RunResult(ok, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} src=eyes_top_cam dz={moved_dz:.3f} dxy={moved_dxy:.3f}")
 
 
 class Harness:

@@ -35,8 +35,8 @@ Or from a terminal:
 ```bash
 git clone https://github.com/personalchandrashekhar-star/jetRUA.git && cd jetRUA
 pip install -e .
-jetrua info    # check detected robots, cameras, and active LLM
-jetrua         # open native Rerun-style jetRUA Viewer window
+jetrua info                  # check detected robots, cameras, and active LLM
+jetrua                       # open native Viewer (or: jetrua --robot rebot | bimanual_yam | arm.urdf)
 ```
 
 ```python

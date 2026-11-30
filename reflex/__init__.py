@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         v.add_argument("--host", default="127.0.0.1")
         v.add_argument("--port", type=int, default=0)
         v.add_argument("--headless", action="store_true")
+        v.add_argument("--robot", default="so101", help="Robot name (so101, rebot, bimanual_yam) or path to .urdf/.usd/.xml")
     argv_use = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(["view", *argv_use] if (not argv_use or argv_use[0].startswith("-")) else argv_use)
     if args.cmd == "info":
@@ -69,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         print(dump_turn0_packets() if args.dump_packets else json.dumps({k: v for k, v in run_tier2().items() if k != "episodes"}, indent=2))
     else:
         from jetrua.viewer import run_viewer
-        return run_viewer(host=getattr(args, "host", "127.0.0.1"), port=getattr(args, "port", 0), headless=bool(getattr(args, "headless", False)))
+        return run_viewer(host=getattr(args, "host", "127.0.0.1"), port=getattr(args, "port", 0), headless=bool(getattr(args, "headless", False)), robot=getattr(args, "robot", "so101"))
     return 0
 
 

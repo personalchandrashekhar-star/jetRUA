@@ -6,10 +6,12 @@ import json
 import sys
 from typing import Any
 
+import mink
+import mujoco
 import numpy as np
 
 from jetrua.llm import active_config, connect
-from jetrua.universal import Harness, _trim_ram, load_robot_spec
+from jetrua.universal import Harness, _clip_qpos, _collect_freeze_dofs, _trim_ram, load_robot_spec
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
 from reflex.spine import Spine
@@ -26,10 +28,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"key_or_url": {"type": "string"}, "model": {"type": "string"}}, "required": ["key_or_url"]}},
     {"name": "jetrua_load_robot", "description": "Load bimanual_yam, so101, rebot, or any .xml/.urdf/.usd robot articulation.",
      "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}},
-    {"name": "jetrua_observe", "description": "Capture overhead/wrist cameras and oriented bounding boxes (OBBs) from SO-101.",
-     "annotations": _ann(True, idem=False), "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "seed": {"type": "integer"}}}},
+    {"name": "jetrua_observe", "description": "Capture overhead/wrist cameras and oriented bounding boxes (OBBs) from SO-101, reBot, YAM, or custom USD/URDF/MJCF.",
+     "annotations": _ann(True, idem=False), "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "task": {"type": "string"}, "seed": {"type": "integer"}}}},
     {"name": "jetrua_dryrun_12ms", "description": "Run dual-MjData d_sandbox IK + tabletop collision preflight check for [x,y,z].",
-     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}}, "required": ["xyz"]}},
+     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}, "seed": {"type": "integer"}}, "required": ["xyz"]}},
     {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, reBot, YAM, or custom USD/MJCF.",
      "annotations": _ann(False, destr=True, idem=False, ow=True),
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "instruction": {"type": "string"}, "seed": {"type": "integer"}}, "required": ["robot"]}},
@@ -70,30 +72,115 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
             if "env" in info and hasattr(info["env"], "close"):
                 info["env"].close()
         elif name == "jetrua_observe":
-            env = SO101BenchEnv(args.get("task") if args.get("task") in TASKS else "so101_pick_place")
-            try:
-                obs = env.reset(seed=int(args.get("seed", 0)))
-                obbs = Eyes(env.nominal_cameras()).extract_top_obbs(obs["top_rgb"])
-                payload = {"obbs": obbs}
-            finally:
-                env.close()
-                _trim_ram()
+            robot = str(args.get("robot") or "so101")
+            if robot.lower() in ("so101", "so101_pick_place"):
+                env = SO101BenchEnv(args.get("task") if args.get("task") in TASKS else "so101_pick_place")
+                try:
+                    obs = env.reset(seed=int(args.get("seed", 0)))
+                    obbs = Eyes(env.nominal_cameras()).extract_top_obbs(obs["top_rgb"])
+                    payload = {"obbs": obbs}
+                finally:
+                    env.close()
+                    _trim_ram()
+            else:
+                spec = load_robot_spec(robot)
+                try:
+                    if "env" in spec:
+                        env_r = spec["env"]
+                        obs = env_r.reset(seed=int(args.get("seed", 0)))
+                        m, d = env_r.model, env_r.data
+                        w, h = env_r.width, env_r.height
+                        top_rgb = obs.get(spec["top_cam"], obs.get("top_rgb"))
+                        ws = ((0.10, 0.55), (-0.30, 0.30)) if spec["kind"] == "rebot" else ((0.08, 0.36), (-0.22, 0.22))
+                    else:
+                        m, d = spec["model"], spec["data"]
+                        mujoco.mj_resetData(m, d)
+                        mujoco.mj_forward(m, d)
+                        w, h = 320, 240
+                        ren = mujoco.Renderer(m, h, w)
+                        try:
+                            ren.update_scene(d, camera=spec["top_cam"])
+                            top_rgb = ren.render().copy()
+                        finally:
+                            ren.close()
+                        ws = ((0.08, 0.36), (-0.22, 0.22))
+                    cid = m.camera(spec["top_cam"]).id
+                    obbs = Eyes({"width": w, "height": h, "top_pos": d.cam_xpos[cid], "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=ws).extract_top_obbs(top_rgb)
+                    payload = {"robot": spec["kind"], "obbs": obbs}
+                finally:
+                    if "env" in spec and hasattr(spec["env"], "close"):
+                        spec["env"].close()
+                    _trim_ram()
         elif name == "jetrua_dryrun_12ms":
-            env = SO101BenchEnv("so101_pick_place")
-            try:
-                env.reset(seed=int(args.get("seed", 0)))
-                sp = Spine(env)
-                xyz, yaw = np.asarray(args["xyz"], dtype=np.float64), float(args.get("yaw", 0.0))
-                q_hi, _ = sp.solve_ik(xyz + np.array([0.0, 0.0, 0.065]), yaw)
-                q, err = sp.solve_ik(xyz, yaw)
-                safe_table, col_reason = sp._preflight_detail(q, sp.jaw_lo)
-                dr = sp.dryrun_waypoints([np.append(q_hi, sp.jaw_lo), np.append(q, sp.jaw_lo)])
-                payload = {"reachable": bool(safe_table and dr["safe"] and err < 0.01), "safe_above_table": safe_table,
-                           "collision": None if safe_table else col_reason, "ik_err_mm": round(err * 1000.0, 2),
-                           "safe": dr["safe"], "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
-            finally:
-                env.close()
-                _trim_ram()
+            robot = str(args.get("robot") or "so101")
+            if robot.lower() in ("so101", "so101_pick_place"):
+                env = SO101BenchEnv("so101_pick_place")
+                try:
+                    env.reset(seed=int(args.get("seed", 0)))
+                    sp = Spine(env)
+                    xyz, yaw = np.asarray(args["xyz"], dtype=np.float64), float(args.get("yaw", 0.0))
+                    q_hi, _ = sp.solve_ik(xyz + np.array([0.0, 0.0, 0.065]), yaw)
+                    q, err = sp.solve_ik(xyz, yaw)
+                    safe_table, col_reason = sp._preflight_detail(q, sp.jaw_lo)
+                    dr = sp.dryrun_waypoints([np.append(q_hi, sp.jaw_lo), np.append(q, sp.jaw_lo)])
+                    payload = {"reachable": bool(safe_table and dr["safe"] and err < 0.01), "safe_above_table": safe_table,
+                               "collision": None if safe_table else col_reason, "ik_err_mm": round(err * 1000.0, 2),
+                               "safe": dr["safe"], "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
+                finally:
+                    env.close()
+                    _trim_ram()
+            else:
+                spec = load_robot_spec(robot)
+                try:
+                    m = spec["model"]
+                    d_sb = mujoco.MjData(m)
+                    if spec["kind"] == "rebot":
+                        mujoco.mj_resetDataKeyframe(m, d_sb, 0)
+                    else:
+                        mujoco.mj_resetData(m, d_sb)
+                    mujoco.mj_forward(m, d_sb)
+                    xyz = np.asarray(args["xyz"], dtype=np.float64)
+                    tcp_site, arm_jnts = spec["tcp_site"], spec["arm_joints"]
+                    sid = m.site(tcp_site).id
+                    cfg = mink.Configuration(m)
+                    q0 = _clip_qpos(m, d_sb.qpos)
+                    if float(np.linalg.norm([q0[m.joint(n).qposadr[0]] for n in arm_jnts])) < 0.1:
+                        seed_vals = [float(np.arctan2(xyz[1], max(xyz[0], 0.05))), 0.35, 1.2, 1.4] + [0.0] * max(0, len(arm_jnts) - 4)
+                        for idx, n in enumerate(arm_jnts):
+                            jid = m.joint(n).id
+                            q0[m.joint(n).qposadr[0]] = np.clip(seed_vals[idx], m.jnt_range[jid, 0] + 1e-4, m.jnt_range[jid, 1] - 1e-4) if m.jnt_limited[jid] else seed_vals[idx]
+                    cfg.update(q0)
+                    ft = mink.FrameTask(tcp_site, "site", position_cost=1.0, orientation_cost=0.0, lm_damping=1e-3)
+                    pt = mink.PostureTask(m, cost=1e-2)
+                    pt.set_target(q0)
+                    freeze = _collect_freeze_dofs(m)
+                    constraints = [mink.DofFreezingTask(m, dof_indices=freeze)] if freeze else None
+                    limits = [mink.ConfigurationLimit(m)]
+                    for _ in range(55):
+                        ft.set_target(mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(cfg.data.site_xmat[sid].reshape(3, 3)), xyz))
+                        cfg.integrate_inplace(np.clip(mink.solve_ik(cfg, [ft, pt], dt=0.05, solver="daqp", damping=1e-2, limits=limits, constraints=constraints), -3.0, 3.0), 0.05)
+                        if float(np.linalg.norm(cfg.data.site_xpos[sid] - xyz)) < 0.0015:
+                            break
+                    d_sb.qpos[:] = cfg.q
+                    mujoco.mj_forward(m, d_sb)
+                    err = float(np.linalg.norm(d_sb.site_xpos[sid] - xyz))
+                    arm_bids = {int(m.jnt_bodyid[m.joint(n).id]) for n in arm_jnts}
+                    table_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "table")
+                    table_hit = any(
+                        (c.geom1 == table_bid and int(m.geom_bodyid[c.geom2]) in arm_bids)
+                        or (c.geom2 == table_bid and int(m.geom_bodyid[c.geom1]) in arm_bids)
+                        for c in d_sb.contact[: d_sb.ncon]
+                    ) if table_bid >= 0 else False
+                    safe_table = bool(not table_hit and d_sb.site_xpos[sid][2] >= 0.005)
+                    payload = {
+                        "robot": spec["kind"], "reachable": bool(safe_table and err < 0.015),
+                        "safe_above_table": safe_table, "collision": "table_contact" if table_hit else None,
+                        "ik_err_mm": round(err * 1000.0, 2), "safe": safe_table,
+                    }
+                finally:
+                    if "env" in spec and hasattr(spec["env"], "close"):
+                        spec["env"].close()
+                    _trim_ram()
         elif name == "jetrua_run_task":
             h = Harness.from_robot(args["robot"])
             try:

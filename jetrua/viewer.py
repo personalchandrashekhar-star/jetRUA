@@ -16,10 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import mujoco
 import numpy as np
 
 import jetrua
 from jetrua.mock_oracle import is_noop_instruction, mock_neon_plan
+from jetrua.universal import BimanualYAMArena, RebotArena, _run_custom_mujoco, _vlm_calls, load_robot_spec
 from reflex import Brain, Eyes, SO101BenchEnv, Spine
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,10 +60,11 @@ def _find_serial_ports() -> list[str]:
 class ViewerRuntime:
     """Port-agnostic camera + robot runtime with mandatory 30s modality refresh & trajectory recording."""
 
-    def __init__(self, probe_hw: bool = True, max_cams: int = 4) -> None:
+    def __init__(self, probe_hw: bool = True, max_cams: int = 4, robot: str = "so101") -> None:
         self.lock = threading.RLock()
         self.probe_hw = probe_hw
         self.max_cams = max_cams
+        self.sim_robot = str(robot or "so101").strip() or "so101"
         self._stop = False
 
         # Camera state: id -> {"label": str, "enabled": bool, "healthy": bool, "last_ts": float, "cap": Any}
@@ -267,6 +270,15 @@ class ViewerRuntime:
                 self._log(f"Disabled {cid}")
             return self.refresh_modalities(reason="toggle")
 
+    def set_robot(self, robot: str) -> dict[str, Any]:
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "error": "Execution already in progress"}
+            name = str(robot or "so101").strip() or "so101"
+            self.sim_robot = name
+            self._log(f"Switched sim robot to {name}")
+            return {**self.state(), "ok": True}
+
     def stop_motion(self) -> dict[str, Any]:
         self.busy = False
         if self.hw_bot is not None:
@@ -303,7 +315,7 @@ class ViewerRuntime:
                     mode = f"hw:{self.serial_port}"
                 else:
                     ok, details = self._execute_sim(text, t0, steps_rec)
-                    mode = "sim:so101"
+                    mode = f"sim:{self.sim_robot}"
                 wall_s = round(time.perf_counter() - t0, 2)
                 self.last_trajectory = {
                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -325,16 +337,133 @@ class ViewerRuntime:
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True, "status": self.status}
 
+    def _update_sim_frames_rgb(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray) -> None:
+        self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(top_rgb, cv2.COLOR_RGB2BGR), 640, 360)
+        self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2BGR), 640, 360)
+
     def _execute_sim(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str]:
         low = prompt.lower()
+        low_rob = self.sim_robot.lower()
+        if low_rob in ("rebot", "rebot_b601", "rebot_devarm"):
+            env = RebotArena(width=320, height=240)
+            try:
+                obs = env.reset(seed=int(time.time()) % 100)
+                self._update_sim_frames_rgb(obs["top_cam"], obs["wrist_cam"])
+                cid = env.model.camera("top_cam").id
+                br = Brain(priors_path=ROOT / "artifacts" / "rebot_priors.json")
+                eyes = Eyes(
+                    {"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0},
+                    workspace_bounds=((0.10, 0.55), (-0.30, 0.30)),
+                )
+                obbs = eyes.extract_top_obbs(obs["top_cam"])
+                jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["wrist_cam"], obbs)
+                dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)))
+                if is_noop_instruction(prompt):
+                    return False, "noop_instruction"
+                explicit = tuple(c for c in ("red", "blue") if c in low)
+                from_dag = tuple(dict.fromkeys(str(s.get("target")) for s in dag.get("steps", []) if s.get("op") == "pick" and s.get("target") in ("red", "blue")))
+                targets = explicit if 0 < len(explicit) < 2 else (from_dag if (from_dag and _vlm_calls(br) > 0) else ("red", "blue"))
+                self._log(f"Turn-0 plan (rebot): targets={targets}")
+                stride, sid = [0], env.model.site("grasp_site").id
+
+                def _traced_rebot(ctrl: np.ndarray) -> None:
+                    if not self.busy:
+                        raise RuntimeError("Stopped by user")
+                    env.step_ctrl(ctrl)
+                    stride[0] += 1
+                    if stride[0] % 4 == 0:
+                        steps_rec.append({
+                            "t_s": round(time.perf_counter() - t0, 4),
+                            "q_deg": [round(float(v), 2) for v in np.rad2deg(env.data.qpos[14:20])],
+                            "tcp_xyz": [round(float(v), 4) for v in env.data.site_xpos[sid]],
+                        })
+                    if stride[0] % 20 == 0:
+                        o_now = env.observe()
+                        self._update_sim_frames_rgb(o_now["top_cam"], o_now["wrist_cam"])
+
+                ok, _, msg = env.run_closed_loop(do_reset=False, step_fn=_traced_rebot, targets=targets)
+                o_end = env.observe()
+                self._update_sim_frames_rgb(o_end["top_cam"], o_end["wrist_cam"])
+                return ok, msg
+            finally:
+                env.close()
+
+        if low_rob in ("bimanual_yam", "yam"):
+            task_y = "shape_sorting" if "sort" in low else "packing"
+            env_y = BimanualYAMArena(task=task_y, width=320, height=240)
+            try:
+                obs = env_y.reset(seed=int(time.time()) % 100)
+                self._update_sim_frames_rgb(obs["top_cam"], obs["left_wrist_cam"])
+                cid = env_y.model.camera("top_cam").id
+                br = Brain(priors_path=ROOT / "artifacts" / "bimanual_yam_priors.json")
+                eyes = Eyes({"width": env_y.width, "height": env_y.height, "top_pos": env_y.data.cam_xpos[cid], "top_quat": env_y.model.cam_quat[cid], "top_fovy": float(env_y.model.cam_fovy[cid]), "wrist_fovy": 60.0})
+                obbs = eyes.extract_top_obbs(obs["top_cam"])
+                jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs)
+                br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
+                if is_noop_instruction(prompt):
+                    return False, "noop_instruction"
+                self._log(f"Turn-0 plan (bimanual_yam): task={task_y}")
+                stride, sid = [0], env_y.model.site("L_grasp_site").id
+
+                def _traced_yam(ctrl: np.ndarray) -> None:
+                    if not self.busy:
+                        raise RuntimeError("Stopped by user")
+                    env_y.step_ctrl(ctrl)
+                    stride[0] += 1
+                    if stride[0] % 4 == 0:
+                        steps_rec.append({
+                            "t_s": round(time.perf_counter() - t0, 4),
+                            "q_deg": [round(float(v), 2) for v in np.rad2deg(env_y.data.qpos[:6])],
+                            "tcp_xyz": [round(float(v), 4) for v in env_y.data.site_xpos[sid]],
+                        })
+                    if stride[0] % 20 == 0:
+                        o_now = env_y.observe()
+                        self._update_sim_frames_rgb(o_now["top_cam"], o_now["left_wrist_cam"])
+
+                ok, _, msg = env_y.run_closed_loop(task=task_y, do_reset=False, step_fn=_traced_yam)
+                o_end = env_y.observe()
+                self._update_sim_frames_rgb(o_end["top_cam"], o_end["left_wrist_cam"])
+                return ok, msg
+            finally:
+                env_y.close()
+
+        if low_rob not in ("so101", "so101_pick_place"):
+            spec = load_robot_spec(self.sim_robot)
+            m = spec["model"]
+            ren = mujoco.Renderer(m, 240, 320)
+            tcp_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, spec.get("tcp_site") or "")
+            try:
+                def _frame_cb(mod: mujoco.MjModel, dat: mujoco.MjData, top_cam: str, w_cam: str) -> None:
+                    if not self.busy:
+                        raise RuntimeError("Stopped by user")
+                    ren.update_scene(dat, camera=top_cam)
+                    top_rgb = ren.render().copy()
+                    if w_cam and mujoco.mj_name2id(mod, mujoco.mjtObj.mjOBJ_CAMERA, w_cam) >= 0:
+                        ren.update_scene(dat, camera=w_cam)
+                        w_rgb = ren.render().copy()
+                    else:
+                        w_rgb = top_rgb
+                    self._update_sim_frames_rgb(top_rgb, w_rgb)
+                    rec: dict[str, Any] = {
+                        "t_s": round(time.perf_counter() - t0, 4),
+                        "q_deg": [round(float(v), 2) for v in np.rad2deg(dat.qpos[: min(6, mod.nq)])],
+                    }
+                    if tcp_id >= 0:
+                        rec["tcp_xyz"] = [round(float(v), 4) for v in dat.site_xpos[tcp_id]]
+                    steps_rec.append(rec)
+
+                res = _run_custom_mujoco(spec, prompt, brain=Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json"), frame_cb=_frame_cb)
+                return res.success, res.details
+            finally:
+                ren.close()
+
         task = prompt if prompt in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep") else (
             "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
         )
         env = SO101BenchEnv(task, width=320, height=240)
         try:
             obs = env.reset(seed=int(time.time()) % 100)
-            self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(obs["top_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
-            self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(obs["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
+            self._update_sim_frames_rgb(obs["top_rgb"], obs["wrist_rgb"])
             spine = Spine(env)
             br = Brain(priors_path=ROOT / "artifacts" / "viewer_sim_priors.json")
             eyes = Eyes(env.nominal_cameras(), priors=br.priors["active"])
@@ -363,11 +492,9 @@ class ViewerRuntime:
                     })
                 if stride[0] % 28 == 0:
                     o_now = env.observe()
-                    self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(o_now["top_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
-                    self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(o_now["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
+                    self._update_sim_frames_rgb(o_now["top_rgb"], o_now["wrist_rgb"])
 
             env.step_ctrl = _traced_step  # type: ignore[method-assign]
-            from jetrua.universal import _vlm_calls
             def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
                 o_now = eyes.extract_top_obbs(obs_now["top_rgb"])
                 j_now, oj_now = eyes.build_turn0_packet(obs_now["top_rgb"], obs_now["wrist_rgb"], o_now)
@@ -377,8 +504,7 @@ class ViewerRuntime:
             replan_cb = _replan if (os.environ.get("REFLEX_VLM_MODE") != "mock" and _vlm_calls(br) > 0) else None
             res = spine.execute_dag(dag, eyes=eyes, priors=br.priors["active"], replan_fn=replan_cb)
             o_end = env.observe()
-            self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(o_end["top_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
-            self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(o_end["wrist_rgb"], cv2.COLOR_RGB2BGR), 640, 360)
+            self._update_sim_frames_rgb(o_end["top_rgb"], o_end["wrist_rgb"])
             ok, msg = env.check_success()
             br.update_priors_sync(ok, res, obbs)
             return ok, msg
@@ -465,8 +591,11 @@ class ViewerRuntime:
             {"id": m["id"], "label": m["label"], "enabled": bool(m["enabled"]), "healthy": bool(m["healthy"])}
             for m in self.cameras.values()
         ]
+        sim_lbl = Path(self.sim_robot).name if Path(self.sim_robot).suffix else self.sim_robot
         return {
-            "mode": f"so101 · {Path(self.serial_port).name}" if self.serial_port else "so101 · sim",
+            "mode": f"so101 · {Path(self.serial_port).name}" if self.serial_port else f"{sim_lbl} · sim",
+            "sim_robot": self.sim_robot,
+            "available_robots": list(dict.fromkeys(["so101", "rebot", "bimanual_yam", self.sim_robot])),
             "hardware": self.serial_port is not None,
             "busy": self.busy,
             "status": self.status,
@@ -510,6 +639,9 @@ VIEWER_HTML = """<!DOCTYPE html>
   .status-pill { display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 8px; border-radius:999px; background:rgba(52,211,153,0.08); border:1px solid rgba(52,211,153,0.22); color:var(--green); font-family:var(--font-mono); font-size:10px; white-space:nowrap; }
   .status-pill.busy { background:rgba(59,130,246,0.12); border-color:rgba(59,130,246,0.32); color:#93c5fd; }
   .status-pill-dot { width:5px; height:5px; border-radius:50%; background:currentColor; }
+  .robot-select { height:22px; padding:0 6px; background:var(--bg-canvas); border:1px solid var(--border); border-radius:4px; color:var(--text-secondary); font-family:var(--font-mono); font-size:10.5px; cursor:pointer; outline:none; }
+  .robot-select:hover:not(:disabled) { border-color:var(--border-strong); color:var(--text-primary); }
+  .robot-select:disabled { opacity:0.45; cursor:default; }
   .divider-v { width:1px; height:14px; background:var(--border); display:none; }
   .disabled-chips { display:flex; align-items:center; gap:6px; overflow-x:auto; }
   .chip-restore { display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 8px; background:var(--bg-canvas); border:1px dashed var(--border-strong); border-radius:4px; color:var(--text-secondary); font-family:var(--font-mono); font-size:10.5px; cursor:pointer; white-space:nowrap; transition:background 120ms,color 120ms,border-color 120ms; }
@@ -565,6 +697,7 @@ VIEWER_HTML = """<!DOCTYPE html>
     <div class="topbar-left">
       <div class="brand"><span class="brand-dot"></span><span>jetRUA</span></div>
       <span class="status-pill" id="modePill"><span class="status-pill-dot"></span><span id="modeTxt">connecting</span></span>
+      <select class="robot-select" id="robotSelect" title="Select simulated robot"></select>
       <span class="divider-v" id="chipDivider"></span>
       <div class="disabled-chips" id="disabledChips"></div>
     </div>
@@ -686,6 +819,22 @@ function applyState(s) {
   const pill = document.getElementById('modePill');
   pill.className = 'status-pill' + (s.busy ? ' busy' : '');
   document.getElementById('modeTxt').textContent = s.busy ? `${s.mode} · running` : `${s.mode} · ready`;
+  const rsel = document.getElementById('robotSelect');
+  rsel.style.display = s.hardware ? 'none' : 'inline-block';
+  rsel.disabled = !!s.busy;
+  const avail = s.available_robots || ['so101', 'rebot', 'bimanual_yam'];
+  const rSig = JSON.stringify(avail);
+  if (rsel.dataset.sig !== rSig) {
+    rsel.dataset.sig = rSig;
+    rsel.innerHTML = '';
+    avail.forEach(r => {
+      const opt = document.createElement('option');
+      opt.value = r;
+      opt.textContent = `${r} · sim`;
+      rsel.appendChild(opt);
+    });
+  }
+  if (s.sim_robot && rsel.value !== s.sim_robot) rsel.value = s.sim_robot;
   document.getElementById('statusInline').textContent = s.status || '';
   document.getElementById('refreshSec').textContent = `${s.next_refresh_s ?? 30}s`;
 
@@ -722,6 +871,7 @@ async function triggerRefresh() {
 }
 
 document.getElementById('refreshBtn').onclick = triggerRefresh;
+document.getElementById('robotSelect').onchange = (ev) => { apiPost('/api/robot', {robot: ev.target.value}).then(applyState); };
 document.getElementById('stopBtn').onclick = () => apiPost('/api/stop').then(applyState);
 document.getElementById('logsToggle').onclick = () => document.getElementById('logsDrawer').classList.toggle('collapsed');
 
@@ -753,9 +903,9 @@ syncState();
 </html>"""
 
 
-def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool = True) -> tuple[ThreadingHTTPServer, ViewerRuntime, str]:
+def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool = True, robot: str = "so101") -> tuple[ThreadingHTTPServer, ViewerRuntime, str]:
     """Start port-agnostic HTTP server (`port=0` picks any free OS port automatically)."""
-    rt = ViewerRuntime(probe_hw=probe_hw)
+    rt = ViewerRuntime(probe_hw=probe_hw, robot=robot)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -824,6 +974,9 @@ def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool =
             elif u.path == "/api/prompt":
                 p = str(body.get("prompt") or q.get("prompt", [""])[0])
                 self._send_json(rt.run_prompt(p))
+            elif u.path == "/api/robot":
+                rob = str(body.get("robot") or q.get("robot", ["so101"])[0])
+                self._send_json(rt.set_robot(rob))
             elif u.path == "/api/stop":
                 self._send_json(rt.stop_motion())
             elif u.path == "/api/save_trajectory":
@@ -858,9 +1011,9 @@ def _open_chromeless_fallback(url: str) -> bool:
     return False
 
 
-def run_viewer(host: str = "127.0.0.1", port: int = 0, headless: bool = False, probe_hw: bool = True) -> int:
+def run_viewer(host: str = "127.0.0.1", port: int = 0, headless: bool = False, probe_hw: bool = True, robot: str = "so101") -> int:
     """Launch jetRUA Viewer in a native desktop window (no localhost Chrome tab)."""
-    srv, rt, url = start_viewer_server(host=host, port=port, probe_hw=probe_hw)
+    srv, rt, url = start_viewer_server(host=host, port=port, probe_hw=probe_hw, robot=robot)
     try:
         if headless or os.environ.get("JETRUA_HEADLESS") == "1":
             print(f"jetRUA Viewer ready ({url})", flush=True)

@@ -121,7 +121,7 @@ class Eyes:
                 if area < a_min:
                     continue
                 rect = cv2.minAreaRect(cnt); xy = self.top_pixel_to_xy(*rect[0], z_plane=0.0175)
-                if not (0.08 <= xy[0] <= 0.36 and -0.22 <= xy[1] <= 0.22):
+                if not (self.ws_x[0] <= xy[0] <= self.ws_x[1] and self.ws_y[0] <= xy[1] <= self.ws_y[1]):
                     continue
                 c_mask = np.zeros(mask.shape, dtype=np.uint8); cv2.drawContours(c_mask, [cnt], -1, 255, -1)
                 cv2.drawContours(accepted_mask, [cnt], -1, 255, -1)
@@ -155,7 +155,7 @@ class Eyes:
         out = []
         for cnt in cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             area = float(cv2.contourArea(cnt)); rect = cv2.minAreaRect(cnt); xy = self.top_pixel_to_xy(*rect[0], z_plane=0.0175)
-            if not (110.0 * s_area <= area <= 6000.0 * s_area and 0.12 <= xy[0] <= 0.36 and -0.22 <= xy[1] <= 0.22):
+            if not (110.0 * s_area <= area <= 6000.0 * s_area and (self.ws_x[0] + 0.04) <= xy[0] <= self.ws_x[1] and self.ws_y[0] <= xy[1] <= self.ws_y[1]):
                 continue
             if xy[0] < 0.135 and abs(xy[1]) < 0.09:
                 continue  # Exclude arm mount / home wrist shadow footprint
@@ -292,13 +292,21 @@ class Eyes:
         p_cam, r_cam = spine.fk_wrist_cam(obs["q_rad"])
         return self._ray_from_pixel(c[0], c[1], p_cam, r_cam, self.wrist_fy)
 
+    def _clamp_xy_bounds(self) -> tuple[float, float, float, float]:
+        x0, x1 = float(self.ws_x[0]), float(self.ws_x[1])
+        y0, y1 = float(self.ws_y[0]), float(self.ws_y[1])
+        x_lo, x_hi = (x0 + 0.035, x1 - 0.03) if (x1 - x0) > 0.08 else (x0, x1)
+        y_lo, y_hi = (y0 + 0.04, y1 - 0.04) if (y1 - y0) > 0.10 else (y0, y1)
+        return x_lo, x_hi, y_lo, y_hi
+
     def locate_in_wrist(self, spine: Any, color: str | None, approx_z: float = 0.0175) -> np.ndarray | None:
         ray = self._wrist_ray_at(spine, color)
         if ray is None:
             return None
         orig, d = ray
         p = orig + ((approx_z - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d
-        return np.array([float(np.clip(p[0], 0.115, 0.33)), float(np.clip(p[1], -0.18, 0.18)), approx_z])
+        x_lo, x_hi, y_lo, y_hi = self._clamp_xy_bounds()
+        return np.array([float(np.clip(p[0], x_lo, x_hi)), float(np.clip(p[1], y_lo, y_hi)), approx_z])
 
     def refine_hover_xyz_parallax(self, spine: Any, color: str | None, nominal_xyz: np.ndarray, mode: str = "two_stop") -> np.ndarray:
         """2-height wrist-cam bounded-Z parallax solving (X,Y,Z) despite top_cam bump."""
@@ -308,14 +316,15 @@ class Eyes:
             p = self.locate_in_wrist(spine, color, approx_z=max(0.034, nz + 0.017))
             return nominal_xyz if p is None else np.array([p[0], p[1], nz])
 
-        spine.move_tcp(np.array([nx, float(np.clip(ny + 0.050, -0.14, 0.14)), 0.145]), 0.0, jaw_val=spine.cfg.jaw_max)
+        x_lo, x_hi, y_lo, y_hi = self._clamp_xy_bounds()
+        spine.move_tcp(np.array([nx, float(np.clip(ny + 0.050, y_lo + 0.04, y_hi - 0.04)), 0.145]), 0.0, jaw_val=spine.cfg.jaw_max)
         [spine.env.step_ctrl(spine.d_real.ctrl[spine.act_ids]) for _ in range(2)]
         ray1 = self._wrist_ray_at(spine, color)
         if ray1 is None:
             # Strictly local +/- 2.5 cm nudge around VLM's target [nx, ny] — NEVER sweep across unrelated desk quadrants!
             for fx, fy, fz in (
-                (float(np.clip(nx - 0.02, 0.13, 0.31)), float(np.clip(ny + 0.025, -0.16, 0.16)), 0.125),
-                (float(np.clip(nx + 0.02, 0.13, 0.31)), float(np.clip(ny - 0.025, -0.16, 0.16)), 0.125),
+                (float(np.clip(nx - 0.02, x_lo + 0.015, x_hi - 0.02)), float(np.clip(ny + 0.025, y_lo + 0.02, y_hi - 0.02)), 0.125),
+                (float(np.clip(nx + 0.02, x_lo + 0.015, x_hi - 0.02)), float(np.clip(ny - 0.025, y_lo + 0.02, y_hi - 0.02)), 0.125),
             ):
                 spine.move_tcp(np.array([fx, fy, fz]), 0.0, jaw_val=spine.cfg.jaw_max)
                 ray1 = self._wrist_ray_at(spine, color)
@@ -324,10 +333,10 @@ class Eyes:
         if ray1 is not None:
             o1, d1 = ray1
             p_mid = o1 + ((nz + 0.007 - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
-            vx, vy = float(np.clip(p_mid[0], 0.125, 0.32)), float(np.clip(p_mid[1], -0.15, 0.15))
+            vx, vy = float(np.clip(p_mid[0], x_lo + 0.01, x_hi - 0.01)), float(np.clip(p_mid[1], y_lo + 0.03, y_hi - 0.03))
         else:
             vx, vy = nx, ny
-        spine.move_tcp(np.array([max(0.125, vx - 0.008), float(np.clip(vy + 0.038, -0.14, 0.14)), 0.118]), 0.0, jaw_val=spine.cfg.jaw_max)
+        spine.move_tcp(np.array([max(x_lo + 0.01, vx - 0.008), float(np.clip(vy + 0.038, y_lo + 0.04, y_hi - 0.04)), 0.118]), 0.0, jaw_val=spine.cfg.jaw_max)
         [spine.env.step_ctrl(spine.d_real.ctrl[spine.act_ids]) for _ in range(2)]
         ray2 = self._wrist_ray_at(spine, color)
         if ray1 is None and ray2 is None:
@@ -335,7 +344,7 @@ class Eyes:
         if ray2 is None or ray1 is None:
             orig, d = ray1 or ray2
             p = orig + ((nz + 0.007 - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d
-            return np.array([float(np.clip(p[0], 0.115, 0.33)), float(np.clip(p[1], -0.18, 0.18)), nz])
+            return np.array([float(np.clip(p[0], x_lo, x_hi)), float(np.clip(p[1], y_lo, y_hi)), nz])
         o1, d1 = ray1; o2, d2 = ray2
         is_std_cube = bool(color in ("red", "blue", "yellow") and nz <= 0.025)
         z_lo, z_hi = (0.018, 0.036) if is_std_cube else ((0.016, 0.105) if nz <= 0.025 else (max(0.015, nz - 0.020), min(0.140, nz + 0.040)))
@@ -349,10 +358,10 @@ class Eyes:
                 best_gap, best_z = gap, float(z_cand)
         if best_gap > (0.012 if is_std_cube else 0.018):
             p1 = o1 + ((nz + 0.007 - o1[2]) / (d1[2] if abs(d1[2]) > 1e-5 else -1.0)) * d1
-            return np.array([float(np.clip(p1[0], 0.115, 0.33)), float(np.clip(p1[1], -0.18, 0.18)), nz])
+            return np.array([float(np.clip(p1[0], x_lo, x_hi)), float(np.clip(p1[1], y_lo, y_hi)), nz])
         p_final = o2 + ((best_z - o2[2]) / (d2[2] if abs(d2[2]) > 1e-5 else -1.0)) * d2
         z_out = float(np.clip(best_z - 0.008, 0.0165, 0.021)) if is_std_cube else float(np.clip(best_z - 0.016, 0.017, 0.088))
-        return np.array([float(np.clip(p_final[0], 0.115, 0.33)), float(np.clip(p_final[1], -0.18, 0.18)), z_out])
+        return np.array([float(np.clip(p_final[0], x_lo, x_hi)), float(np.clip(p_final[1], y_lo, y_hi)), z_out])
 
     def refresh_step_targets(self, spine: Any, dag: dict[str, Any]) -> None:
         obbs = self.extract_top_obbs(spine.env.observe()["top_rgb"])
