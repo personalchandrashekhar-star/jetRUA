@@ -16,5 +16,5 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libosmesa6-dev libgl1
           pip install -e ".[usd]" pytest
       - run: |
-          MUJOCO_GL=osmesa pytest tests/test_tier1_fuzz.py tests/test_generalization.py tests/test_viewer.py -q
+          MUJOCO_GL=osmesa pytest tests/test_tier1_fuzz.py tests/test_generalization.py tests/test_viewer.py tests/test_dsl_receipts.py tests/test_redteam_dr.py -q
           MUJOCO_GL=osmesa pytest tests/test_universal.py -q

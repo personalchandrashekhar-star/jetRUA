@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import glob
+import html
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -65,6 +67,7 @@ class ViewerRuntime:
         self.probe_hw = probe_hw
         self.max_cams = max_cams
         self.sim_robot = str(robot or "so101").strip() or "so101"
+        self._allowed_robots = {"so101", "rebot", "bimanual_yam", self.sim_robot}
         self._stop = False
 
         # Camera state: id -> {"label": str, "enabled": bool, "healthy": bool, "last_ts": float, "cap": Any}
@@ -275,6 +278,8 @@ class ViewerRuntime:
             if self.busy:
                 return {"ok": False, "error": "Execution already in progress"}
             name = str(robot or "so101").strip() or "so101"
+            if name not in self._allowed_robots:
+                return {"ok": False, "error": f"Robot '{name}' not in allowed viewer presets (pass --robot PATH at startup for custom files)"}
             self.sim_robot = name
             self._log(f"Switched sim robot to {name}")
             return {**self.state(), "ok": True}
@@ -352,18 +357,19 @@ class ViewerRuntime:
                 cid = env.model.camera("top_cam").id
                 br = Brain(priors_path=ROOT / "artifacts" / "rebot_priors.json")
                 eyes = Eyes(
-                    {"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0},
+                    {"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0},
                     workspace_bounds=((0.10, 0.55), (-0.30, 0.30)),
                 )
                 obbs = eyes.extract_top_obbs(obs["top_cam"])
                 jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["wrist_cam"], obbs)
                 dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)))
+                eyes.resolve_step_boxes(dag, obbs)
                 if is_noop_instruction(prompt):
                     return False, "noop_instruction"
                 explicit = tuple(c for c in ("red", "blue") if c in low)
                 from_dag = tuple(dict.fromkeys(str(s.get("target")) for s in dag.get("steps", []) if s.get("op") == "pick" and s.get("target") in ("red", "blue")))
                 targets = explicit if 0 < len(explicit) < 2 else (from_dag if (from_dag and _vlm_calls(br) > 0) else ("red", "blue"))
-                self._log(f"Turn-0 plan (rebot): targets={targets}")
+                self._log(f"Turn-0 plan (rebot): steps={len(dag.get('steps', []))} targets={targets}")
                 stride, sid = [0], env.model.site("grasp_site").id
 
                 def _traced_rebot(ctrl: np.ndarray) -> None:
@@ -381,7 +387,7 @@ class ViewerRuntime:
                         o_now = env.observe()
                         self._update_sim_frames_rgb(o_now["top_cam"], o_now["wrist_cam"])
 
-                ok, _, msg = env.run_closed_loop(do_reset=False, step_fn=_traced_rebot, targets=targets)
+                ok, _, msg = env.run_closed_loop(do_reset=False, step_fn=_traced_rebot, targets=targets, dag=dag)
                 o_end = env.observe()
                 self._update_sim_frames_rgb(o_end["top_cam"], o_end["wrist_cam"])
                 return ok, msg
@@ -396,10 +402,10 @@ class ViewerRuntime:
                 self._update_sim_frames_rgb(obs["top_cam"], obs["left_wrist_cam"])
                 cid = env_y.model.camera("top_cam").id
                 br = Brain(priors_path=ROOT / "artifacts" / "bimanual_yam_priors.json")
-                eyes = Eyes({"width": env_y.width, "height": env_y.height, "top_pos": env_y.data.cam_xpos[cid], "top_quat": env_y.model.cam_quat[cid], "top_fovy": float(env_y.model.cam_fovy[cid]), "wrist_fovy": 60.0})
+                eyes = Eyes({"width": env_y.width, "height": env_y.height, "top_pos": env_y.data.cam_xpos[cid], "top_rot": env_y.data.cam_xmat[cid].reshape(3, 3), "top_quat": env_y.model.cam_quat[cid], "top_fovy": float(env_y.model.cam_fovy[cid]), "wrist_fovy": 60.0})
                 obbs = eyes.extract_top_obbs(obs["top_cam"])
                 jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs)
-                br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
+                dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
                 if is_noop_instruction(prompt):
                     return False, "noop_instruction"
                 self._log(f"Turn-0 plan (bimanual_yam): task={task_y}")
@@ -420,7 +426,7 @@ class ViewerRuntime:
                         o_now = env_y.observe()
                         self._update_sim_frames_rgb(o_now["top_cam"], o_now["left_wrist_cam"])
 
-                ok, _, msg = env_y.run_closed_loop(task=task_y, do_reset=False, step_fn=_traced_yam)
+                ok, _, msg = env_y.run_closed_loop(task=task_y, do_reset=False, step_fn=_traced_yam, dag=dag, prompt=prompt)
                 o_end = env_y.observe()
                 self._update_sim_frames_rgb(o_end["top_cam"], o_end["left_wrist_cam"])
                 return ok, msg
@@ -471,7 +477,7 @@ class ViewerRuntime:
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
             eyes.resolve_step_boxes(dag, obbs)
-            if not dag.get("steps") and not dag.get("code") and not is_noop_instruction(prompt):
+            if _vlm_calls(br) == 0 and not dag.get("steps") and not dag.get("code") and not is_noop_instruction(prompt):
                 dag = mock_neon_plan(prompt, oj, br.priors["active"])
             self._log(f"Turn-0 plan: {'code' if dag.get('code') else len(dag.get('steps', []))} step(s) for {task}")
 
@@ -521,16 +527,21 @@ class ViewerRuntime:
                 self.rt = rt
                 self._last_act_ts = 0.0
 
-            def get_observation(self) -> dict[str, Any]:
-                # Let UVC camera reader flush 1-2 post-motion frames when querying settled pose
-                since_act = time.perf_counter() - self._last_act_ts
-                if 0.0 < since_act < 0.055:
-                    time.sleep(0.055 - since_act)
-                obs: dict[str, Any] = {}
+            def get_joint_positions(self) -> dict[str, float]:
+                """Fast 50 Hz encoder-only read used by `step_ctrl` (zero sleep, zero frame copies)."""
+                obs: dict[str, float] = {}
                 with self.rt.lock:
                     for j in JOINTS:
                         v = float(self.rt.hw_bot.bus.read("Present_Position", j, normalize=self.rt.hw_calibrated))
                         obs[f"{j}.pos"] = v if self.rt.hw_calibrated else (v - 2048.0) * 360.0 / 4096.0
+                return obs
+
+            def get_observation(self) -> dict[str, Any]:
+                """Full camera + encoder read (flushes 1-2 post-motion UVC frames ONLY on explicit camera snapshots)."""
+                since_act = time.perf_counter() - self._last_act_ts
+                if self._last_act_ts > 0.0 and 0.0 < since_act < 0.055:
+                    time.sleep(0.055 - since_act)
+                obs: dict[str, Any] = dict(self.get_joint_positions())
                 obs["top"] = cv2.cvtColor(self.rt.frames[top_id], cv2.COLOR_BGR2RGB) if top_id and top_id in self.rt.frames else np.zeros((360, 640, 3), np.uint8)
                 obs["wrist"] = cv2.cvtColor(self.rt.frames[wrist_id], cv2.COLOR_BGR2RGB) if wrist_id and wrist_id in self.rt.frames else np.zeros((360, 640, 3), np.uint8)
                 return obs
@@ -741,15 +752,20 @@ VIEWER_HTML = """<!DOCTYPE html>
 </div>
 
 <script>
+const CSRF_TOKEN = '__JETRUA_CSRF__';
 const eyeOffSvg = `<svg viewBox="0 0 16 16"><path d="M2 2l12 12M6.6 6.6a2 2 0 002.8 2.8M4.1 4.4C2.6 5.5 1.5 8 1.5 8s2.4 4.5 6.5 4.5c1.3 0 2.5-.4 3.5-1M10.4 3.9c2 .8 3.6 2.8 4.1 4.1 0 0-.8 1.6-2.2 2.9"/></svg>`;
 let lastSig = '';
 let lastEpoch = -1;
 let lastLogLen = -1;
 
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+
 async function apiPost(path, body = {}) {
   const r = await fetch(path, {
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers: {'Content-Type': 'application/json', 'X-JetRUA-Token': CSRF_TOKEN},
     body: JSON.stringify(body),
   });
   return r.json();
@@ -790,23 +806,23 @@ function renderCameras(cameras, epoch) {
   }
 
   active.forEach(cam => {
-    const parts = cam.label.split(' · ');
+    const parts = String(cam.label || '').split(' · ');
     const tile = document.createElement('div');
     tile.className = 'cam-tile';
     tile.innerHTML = `
       <div class="cam-tabbar">
         <div class="cam-tab">
           <span class="cam-tab-dot ${cam.healthy ? '' : 'stale'}"></span>
-          <span>${parts[0]}</span>
-          <span class="cam-role">${parts[1] ? '· ' + parts[1] : ''}</span>
+          <span>${escHtml(parts[0])}</span>
+          <span class="cam-role">${parts[1] ? '· ' + escHtml(parts[1]) : ''}</span>
         </div>
-        <button class="cam-hide-btn" title="Disable ${cam.label}">
+        <button class="cam-hide-btn" title="Disable ${escHtml(cam.label)}">
           ${eyeOffSvg}
           <span>Hide</span>
         </button>
       </div>
       <div class="cam-view">
-        <img src="/stream/${encodeURIComponent(cam.id)}?e=${epoch}&t=${Date.now()}" alt="${cam.label}" />
+        <img src="/stream/${encodeURIComponent(cam.id)}?e=${epoch}&t=${Date.now()}" alt="${escHtml(cam.label)}" />
       </div>
     `;
     tile.querySelector('.cam-hide-btn').onclick = () => apiPost('/api/camera/toggle', {id: cam.id, enable: false}).then(syncState);
@@ -906,10 +922,42 @@ syncState();
 def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool = True, robot: str = "so101") -> tuple[ThreadingHTTPServer, ViewerRuntime, str]:
     """Start port-agnostic HTTP server (`port=0` picks any free OS port automatically)."""
     rt = ViewerRuntime(probe_hw=probe_hw, robot=robot)
+    csrf_token = secrets.token_urlsafe(24)
+    allowed_hosts = {"127.0.0.1", "localhost", "::1", host.lower()}
+    actual_port_box = [port]
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
+
+        def _check_host(self) -> bool:
+            raw_host = (self.headers.get("Host") or "").strip()
+            if not raw_host:
+                return True
+            parsed = urllib.parse.urlparse(f"http://{raw_host}")
+            return (parsed.hostname or "").lower() in allowed_hosts
+
+        def _check_csrf(self) -> bool:
+            if not self._check_host():
+                return False
+            sec_site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            if sec_site in ("cross-site", "same-site"):
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                if origin.lower() == "null":
+                    return False
+                po = urllib.parse.urlparse(origin)
+                if po.scheme != "http" or (po.hostname or "").lower() not in allowed_hosts or po.port != actual_port_box[0]:
+                    return False
+                if self.headers.get("X-JetRUA-Token") != csrf_token:
+                    return False
+            referer = self.headers.get("Referer")
+            if referer is not None:
+                pr = urllib.parse.urlparse(referer)
+                if pr.scheme != "http" or (pr.hostname or "").lower() not in allowed_hosts or pr.port != actual_port_box[0]:
+                    return False
+            return True
 
         def _send_json(self, data: Any, status: int = 200) -> None:
             raw = json.dumps(data).encode()
@@ -921,9 +969,12 @@ def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool =
             self.wfile.write(raw)
 
         def do_GET(self) -> None:
+            if not self._check_host():
+                self._send_json({"ok": False, "error": "forbidden_host"}, 403)
+                return
             u = urllib.parse.urlparse(self.path)
             if u.path == "/":
-                raw = VIEWER_HTML.encode()
+                raw = VIEWER_HTML.replace("__JETRUA_CSRF__", html.escape(csrf_token)).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
@@ -961,9 +1012,18 @@ def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool =
                 self.end_headers()
 
         def do_POST(self) -> None:
+            if not self._check_csrf():
+                self._send_json({"ok": False, "error": "csrf_blocked"}, 403)
+                return
             u = urllib.parse.urlparse(self.path)
             q = urllib.parse.parse_qs(u.query)
             length = int(self.headers.get("Content-Length", "0") or 0)
+            if length > 65536:
+                self._send_json({"ok": False, "error": "payload_too_large"}, 413)
+                return
+            if length > 0 and not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+                self._send_json({"ok": False, "error": "json_content_type_required"}, 415)
+                return
             body = json.loads(self.rfile.read(length).decode()) if length > 0 else {}
             if u.path == "/api/refresh":
                 self._send_json(rt.refresh_modalities(reason="manual"))
@@ -976,7 +1036,8 @@ def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool =
                 self._send_json(rt.run_prompt(p))
             elif u.path == "/api/robot":
                 rob = str(body.get("robot") or q.get("robot", ["so101"])[0])
-                self._send_json(rt.set_robot(rob))
+                res_r = rt.set_robot(rob)
+                self._send_json(res_r, 200 if res_r.get("ok", True) else 400)
             elif u.path == "/api/stop":
                 self._send_json(rt.stop_motion())
             elif u.path == "/api/save_trajectory":
@@ -989,6 +1050,7 @@ def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool =
 
     srv = _DaemonHTTPServer((host, port), Handler)
     actual_port = srv.server_address[1]
+    actual_port_box[0] = actual_port
     url = f"http://{host}:{actual_port}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, rt, url

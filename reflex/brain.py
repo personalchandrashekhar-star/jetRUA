@@ -1,7 +1,7 @@
 """Turn-0 DAG compiler + async calibration watchdog + Canary priors.json."""
 from __future__ import annotations
 
-import copy, json, os, re, shutil, subprocess, tempfile, threading, time
+import atexit, copy, json, os, re, shutil, subprocess, tempfile, threading, time
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -14,10 +14,10 @@ NEON_SYSTEM_PROMPT = (
     "You are jetRUA Turn-0 robot planner. Do NOT call any tools. Reply ONLY minified JSON: either "
     '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect|pose","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"jaw_val":deg,"height_m":m,"parallax":bool,"wrap_mod90":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]} '
     'OR {"task":str,"code":"..."} (Python using robo.find/pose/grasp/open_jaw/pick/place/push/pull/escalate) when if/else recovery, arithmetic offsets, or raw 6-DoF pose(xyz,yaw,pitch_deg,jaw) control is needed. '
-    "Match exact object colors/types requested in task (never swap red/blue or grab a block when asked for the green tray/bin!). "
+    "Match exact object colors/types requested in task (never swap colors or grab a block when asked for the green tray/bin!). "
     "To pick the tray/bin itself, emit op=pick,target='bin' (auto-grasps thin rim wall); if asked to hold/keep in mid-air, omit place and append op=move,xyz=[x,y,0.165],jaw_val=6.0. "
     "For objects not in obbs, emit box_2d (0-1000) and optional height_m/pitch_deg (-35 for side-grasp). "
-    "For cube tasks: use exact color/zone name (red,blue,yellow,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick; when stacking A onto B, pick A then place with target=B,z=0.052,stack_align=true,align_target=B; sweep xyz=yellow,goal_xyz=green; if gap<0.015 emit singulate first."
+    "For cube tasks: use exact color/zone name (red,orange,yellow,blue,purple,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick; when stacking A onto B, pick A then place with target=B,z=0.052,stack_align=true,align_target=B; sweep xyz=yellow,goal_xyz=green; if gap<0.015 emit singulate first."
 )
 
 
@@ -265,6 +265,7 @@ class Brain:
                 if stream is None and active_config().get("provider") == "ultra" and not os.environ.get("PYTEST_CURRENT_TEST") and find_agy_bin():
                     if Brain._shared_ultra_stream is None:
                         Brain._shared_ultra_stream = AgyNeonStream(model=self.model)
+                        atexit.register(Brain._shared_ultra_stream.close)
                     stream = Brain._shared_ultra_stream
             except Exception as exc:
                 self.last_usage = {"error": str(exc), "source": "llm-error"}

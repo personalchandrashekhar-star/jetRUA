@@ -1,6 +1,6 @@
 # Real Hardware & Camera Setup Guide (Any Robot Arm)
 
-`jetRUA` works with **any** tabletop robot arm (SO-101, Seeed reBot B601, Bimanual YAM, Koch, WidowX, xArm, or custom URDF/USD) using standard RGB webcams — **no depth sensor required**.
+`jetRUA` supports RGB-only tabletop manipulation in simulation (`SO-101`, Seeed `reBot` B601, Bimanual `i2rt_yam`, and custom URDF/USD/MJCF) and on physical **LeRobot** hardware (`SO-101` out of the box via USB auto-discovery in `jetrua`, or custom `EmbodimentConfig` via `Harness.from_lerobot`) — **no depth sensor required**.
 
 However, **uncalibrated cameras will miss**. Because `jetRUA` projects 2D pixels onto 3D workspace rays (`Eyes.top_pixel_to_xy`), you must mount your main camera on a **fixed** stand (overhead or angled tripod) and run a 60-second calibration once.
 

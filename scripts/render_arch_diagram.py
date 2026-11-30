@@ -212,12 +212,11 @@ def _build_html() -> str:
           <span class="badge-indigo">1 call/ep</span>
         </div>
         <div class="pill-row" style="flex-wrap:wrap;gap:4px">
-          <span class="pill" style="font-size:10.5px;padding:2px 6px">Gemini</span>
-          <span class="pill" style="font-size:10.5px;padding:2px 6px">Claude / GPT</span>
-          <span class="pill" style="font-size:10.5px;padding:2px 6px">qwen2.5:3b (&lt;8GB)</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">Gemini / Claude / GPT</span>
+          <span class="pill" style="font-size:10.5px;padding:2px 6px">LAN Ollama / vLLM (&lt;8GB)</span>
         </div>
-        <div class="dag-chip mono">{{"op":"pick","parallax":true}}</div>
-        <div class="sub" style="color:#4338CA">JSON action plan · 0 mid-episode calls</div>
+        <div class="dag-chip mono">robo.pick("red") | box_2d</div>
+        <div class="sub" style="color:#4338CA">Sandboxed Python or JSON DAG · lazy Turn-1 escalate()</div>
       </div>
     </div>
 
@@ -229,32 +228,32 @@ def _build_html() -> str:
       </div>
       <div class="stages">
         <div class="stage">
-          <span class="st-name">Object Boxes + 2-Stop Wrist Depth</span>
+          <span class="st-name">RGB OBBs + 2-Stop Wrist Parallax</span>
           <span class="st-tag">RGB-only &lt;2 mm</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage">
-          <span class="st-name">Collision Dry-Run (d_sandbox)</span>
-          <span class="st-tag">12 ms mj_step check</span>
+          <span class="st-name">Trajectory &amp; Keepout Dry-Run (d_sandbox)</span>
+          <span class="st-tag">waypoint + contact check</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage">
-          <span class="st-name">5/6-Joint IK Solver</span>
+          <span class="st-name">5/6-DoF IK + Kinematic Receipts</span>
           <span class="st-tag">mink QP / DLS</span>
         </div>
         <div class="stage-arrow">↓</div>
         <div class="stage spine">
-          <span class="st-name">50 Hz Joint Control + Auto-Retry</span>
+          <span class="st-name">50 Hz Joint Control + In-Place Retry</span>
           <span class="st-tag">local CPU verify</span>
         </div>
       </div>
       <div class="timeline">
         <span class="tl-step" style="background:#EEF2FF;color:#312E81">t=0 LLM</span>
         <span>→</span>
-        <span class="tl-step" style="background:#FFFFFF;border:1px solid #9CA3AF">12 ms dry-run</span>
+        <span class="tl-step" style="background:#FFFFFF;border:1px solid #9CA3AF">d_sandbox preflight</span>
         <span>→</span>
         <span class="tl-step" style="background:#D1FAE5;color:#065F46">50 Hz joint loop</span>
-        <span style="color:#065F46">92.5% T0</span>
+        <span style="color:#065F46">0 MB VRAM</span>
       </div>
     </div>
 
@@ -282,25 +281,15 @@ def _build_html() -> str:
     <div class="fb-badge">q + FK − OBB Residual Feedback → priors.json</div>
   </div>
 
-  <div class="contrast">
-    <div class="cbar repl">
-      <div>
-        <div class="ttl">Multi-Turn REPL (Same LLM)</div>
-        <div class="sub">5.67 cloud calls/ep · 17,452 tok</div>
-      </div>
-      <div class="metrics">
-        <span class="m-big">8.3%</span>
-        <span class="m-sub">/ 43.0 s</span>
-      </div>
-    </div>
+  <div class="contrast" style="grid-template-columns:1fr">
     <div class="cbar jet">
       <div>
-        <div class="ttl">jetRUA (1 LLM Call + Local 50 Hz Loop)</div>
-        <div class="sub">88.3% across 60 live eps · 92.5% Tier-0 (74/80) · 87.5% Red-Team · 95.0% YAM</div>
+        <div class="ttl">jetRUA Runtime Summary (1 Turn-0 Call + 50 Hz Local CPU Loop)</div>
+        <div class="sub">RGB-Only Wrist Parallax · Trajectory &amp; Keepout Preflight · SO-101, reBot B601, Bimanual YAM &amp; USD/URDF/MJCF</div>
       </div>
       <div class="metrics">
-        <span class="m-big">100.0%</span>
-        <span class="m-sub">Ep 5 / 19.3 s</span>
+        <span class="m-big">50 Hz</span>
+        <span class="m-sub">/ 0 MB VRAM</span>
       </div>
     </div>
   </div>

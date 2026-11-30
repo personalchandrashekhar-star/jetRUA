@@ -9,14 +9,14 @@
       "total": 10,
       "pass_rate": 1.0,
       "mean_sim_motion_s": 5.16,
-      "mean_wall_s": 0.43
+      "mean_wall_s": 0.512
     },
     "shape_sorting": {
       "passed": 9,
       "total": 10,
       "pass_rate": 0.9,
       "mean_sim_motion_s": 5.16,
-      "mean_wall_s": 0.488
+      "mean_wall_s": 0.548
     }
   },
   "episodes": [
@@ -25,7 +25,7 @@
       "seed": 0,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.631,
+      "wall_s": 0.852,
       "details": "pb=[0.184, 0.02, 0.028] pc=[0.213, -0.039, 0.024]"
     },
     {
@@ -33,7 +33,7 @@
       "seed": 1,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.432,
+      "wall_s": 0.531,
       "details": "pb=[0.208, 0.038, 0.054] pc=[0.206, -0.044, 0.024]"
     },
     {
@@ -41,7 +41,7 @@
       "seed": 2,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.407,
+      "wall_s": 0.645,
       "details": "pb=[0.202, 0.043, 0.028] pc=[0.226, -0.037, 0.023]"
     },
     {
@@ -49,7 +49,7 @@
       "seed": 3,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.415,
+      "wall_s": 0.452,
       "details": "pb=[0.203, 0.044, 0.028] pc=[0.224, -0.038, 0.023]"
     },
     {
@@ -57,7 +57,7 @@
       "seed": 4,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.407,
+      "wall_s": 0.479,
       "details": "pb=[0.192, 0.021, 0.028] pc=[0.208, -0.04, 0.041]"
     },
     {
@@ -65,7 +65,7 @@
       "seed": 5,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.411,
+      "wall_s": 0.459,
       "details": "pb=[0.206, 0.038, 0.054] pc=[0.198, -0.035, 0.024]"
     },
     {
@@ -73,7 +73,7 @@
       "seed": 6,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.398,
+      "wall_s": 0.41,
       "details": "pb=[0.187, 0.01, 0.028] pc=[0.217, -0.047, 0.024]"
     },
     {
@@ -81,7 +81,7 @@
       "seed": 7,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.402,
+      "wall_s": 0.475,
       "details": "pb=[0.198, 0.021, 0.032] pc=[0.218, -0.041, 0.038]"
     },
     {
@@ -89,7 +89,7 @@
       "seed": 8,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.413,
+      "wall_s": 0.428,
       "details": "pb=[0.208, 0.037, 0.054] pc=[0.198, -0.041, 0.024]"
     },
     {
@@ -97,7 +97,7 @@
       "seed": 9,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.387,
+      "wall_s": 0.393,
       "details": "pb=[0.187, 0.027, 0.028] pc=[0.197, -0.034, 0.024]"
     },
     {
@@ -105,80 +105,80 @@
       "seed": 0,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.647,
-      "details": "dc=0.034 dg=0.036 sc=[0.159, 0.082, 0.037] sg=[0.169, -0.082, 0.037]"
+      "wall_s": 0.649,
+      "details": "dc=0.034 dg=0.036"
     },
     {
       "task": "shape_sorting",
       "seed": 1,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.484,
-      "details": "dc=0.034 dg=0.034 sc=[0.163, 0.081, 0.037] sg=[0.165, -0.082, 0.037]"
+      "wall_s": 0.513,
+      "details": "dc=0.034 dg=0.034"
     },
     {
       "task": "shape_sorting",
       "seed": 2,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.483,
-      "details": "dc=0.021 dg=0.041 sc=[0.148, 0.066, 0.037] sg=[0.177, -0.084, 0.037]"
+      "wall_s": 0.876,
+      "details": "dc=0.021 dg=0.041"
     },
     {
       "task": "shape_sorting",
       "seed": 3,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.463,
-      "details": "dc=0.017 dg=0.041 sc=[0.147, 0.061, 0.037] sg=[0.178, -0.084, 0.037]"
+      "wall_s": 0.478,
+      "details": "dc=0.017 dg=0.041"
     },
     {
       "task": "shape_sorting",
       "seed": 4,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.49,
-      "details": "dc=0.027 dg=0.038 sc=[0.157, 0.075, 0.037] sg=[0.173, -0.083, 0.037]"
+      "wall_s": 0.454,
+      "details": "dc=0.027 dg=0.038"
     },
     {
       "task": "shape_sorting",
       "seed": 5,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.454,
-      "details": "dc=0.031 dg=0.036 sc=[0.159, 0.079, 0.037] sg=[0.166, -0.083, 0.037]"
+      "wall_s": 0.521,
+      "details": "dc=0.031 dg=0.036"
     },
     {
       "task": "shape_sorting",
       "seed": 6,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.462,
-      "details": "dc=0.028 dg=0.038 sc=[0.155, 0.076, 0.037] sg=[0.172, -0.084, 0.037]"
+      "wall_s": 0.541,
+      "details": "dc=0.028 dg=0.038"
     },
     {
       "task": "shape_sorting",
       "seed": 7,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.457,
-      "details": "dc=0.026 dg=0.038 sc=[0.157, 0.074, 0.037] sg=[0.171, -0.083, 0.037]"
+      "wall_s": 0.459,
+      "details": "dc=0.026 dg=0.038"
     },
     {
       "task": "shape_sorting",
       "seed": 8,
       "success": true,
       "sim_motion_s": 5.16,
-      "wall_s": 0.457,
-      "details": "dc=0.027 dg=0.037 sc=[0.158, 0.075, 0.037] sg=[0.17, -0.083, 0.037]"
+      "wall_s": 0.473,
+      "details": "dc=0.027 dg=0.037"
     },
     {
       "task": "shape_sorting",
       "seed": 9,
       "success": false,
       "sim_motion_s": 5.16,
-      "wall_s": 0.48,
-      "details": "dc=0.090 dg=0.037 sc=[0.075, 0.083, 0.013] sg=[0.169, -0.083, 0.037]"
+      "wall_s": 0.519,
+      "details": "dc=0.090 dg=0.037"
     }
   ]
 }

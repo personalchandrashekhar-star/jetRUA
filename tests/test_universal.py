@@ -311,3 +311,74 @@ def test_bare_urdf_autorgging_and_viewer_robot_switch(tmp_path: Path) -> None:
             os.environ.pop("REFLEX_VLM_MODE", None)
         else:
             os.environ["REFLEX_VLM_MODE"] = prev
+
+
+def test_redteam_50hz_lerobot_mcp_schema_and_usd_camera_parsing(tmp_path: Path) -> None:
+    from jetrua.mcp_server import handle_rpc
+
+    # 1. Verify LeRobot step_ctrl uses fast encoder-only get_joint_positions() without camera sleep/copies
+    cam_reads = [0]
+    jnt_reads = [0]
+
+    class _Fast50HzBot:
+        def get_joint_positions(self) -> dict[str, float]:
+            jnt_reads[0] += 1
+            return {"shoulder_pan.pos": 0.0, "shoulder_lift.pos": -90.0, "elbow_flex.pos": 90.0, "wrist_flex.pos": 65.0, "wrist_roll.pos": 0.0, "gripper.pos": 10.0}
+
+        def get_observation(self) -> dict[str, object]:
+            cam_reads[0] += 1
+            return {**self.get_joint_positions(), "top": np.zeros((240, 320, 3), np.uint8), "wrist": np.zeros((240, 320, 3), np.uint8)}
+
+        def send_action(self, action: dict[str, float]) -> dict[str, float]:
+            return action
+
+    h_fast = jetrua.Harness.from_lerobot(_Fast50HzBot(), allow_replan=False)
+    h_fast.brain.priors_path = tmp_path / "fast_priors.json"
+    try:
+        res_fast = h_fast.run("inspect")
+        assert cam_reads[0] == 1 and jnt_reads[0] > 5 and res_fast.wall_s < 1.0
+    finally:
+        h_fast.close()
+
+    # 2. Verify Harness.from_robot("so101", allow_replan=True) exposes Turn-1 replanning config
+    h_so = jetrua.Harness.from_robot("so101", allow_replan=True)
+    try:
+        assert h_so.allow_replan is True
+    finally:
+        h_so.close()
+
+    # 3. Verify MCP jetrua_dryrun_12ms on non-SO101 robot returns full schema (wall_ms, max_disturb_m, safe)
+    dr_resp = handle_rpc({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "jetrua_dryrun_12ms", "arguments": {"robot": "rebot", "xyz": [0.28, 0.0, 0.08]}}})
+    assert dr_resp is not None
+    dr_payload = json.loads(dr_resp["result"]["content"][0]["text"])
+    assert {"reachable", "safe_above_table", "ik_err_mm", "safe", "wall_ms", "max_disturb_m"} <= set(dr_payload)
+
+    # 4. Verify OpenUSD parser preserves authored Camera + TCP Xform and enables link collision (contype=1)
+    usda_cam = tmp_path / "cam_arm.usda"
+    usda_cam.write_text(
+        '#usda 1.0\n'
+        'def Xform "World" {\n'
+        '    def Camera "my_top_cam" {\n'
+        '        double3 xformOp:translate = (0.24, 0.0, 0.60)\n'
+        '        uniform token[] xformOpOrder = ["xformOp:translate"]\n'
+        '    }\n'
+        '    def PhysicsRevoluteJoint "j1" {\n'
+        '        uniform token physics:axis = "Z"\n'
+        '    }\n'
+        '    def PhysicsRevoluteJoint "j2" {\n'
+        '        uniform token physics:axis = "Y"\n'
+        '    }\n'
+        '    def PhysicsRevoluteJoint "j3" {\n'
+        '        uniform token physics:axis = "Y"\n'
+        '    }\n'
+        '    def Xform "ee_site" {\n'
+        '        double3 xformOp:translate = (0.0, 0.0, 0.055)\n'
+        '        uniform token[] xformOpOrder = ["xformOp:translate"]\n'
+        '    }\n'
+        '}\n'
+    )
+    from jetrua.universal import load_robot_spec
+    spec_u = load_robot_spec(usda_cam)
+    m_u = spec_u["model"]
+    assert spec_u["top_cam"] == "my_top_cam"
+    assert any(int(m_u.geom_contype[g]) >= 1 and "link_" in (m_u.body(m_u.geom_bodyid[g]).name or "") for g in range(m_u.ngeom))

@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import quoteattr
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -268,17 +269,27 @@ class BimanualYAMArena:
         self.last_cam_poses = self.cam_poses()
         return {**imgs, "qpos": self.data.qpos[:14].copy()}
 
-    def check_success(self) -> tuple[bool, str]:
+    def check_success(self, active_arms: tuple[str, ...] = ("L", "R")) -> tuple[bool, str]:
         """Ground-truth evaluation only (reads body xpos strictly for scoring)."""
         m, d = self.model, self.data
         if self.task == "packing":
             pb, pc = d.xpos[m.body("pack_b").id], d.xpos[m.body("pack_c").id]
-            return bool(0.11 <= pb[0] <= 0.29 and abs(pb[1]) <= 0.072 and pb[2] < 0.06 and 0.11 <= pc[0] <= 0.29 and abs(pc[1]) <= 0.072 and pc[2] < 0.06), f"pb={pb.round(3).tolist()} pc={pc.round(3).tolist()}"
+            ok_l = bool(0.11 <= pb[0] <= 0.29 and abs(pb[1]) <= 0.072 and pb[2] < 0.06)
+            ok_r = bool(0.11 <= pc[0] <= 0.29 and abs(pc[1]) <= 0.072 and pc[2] < 0.06)
+            ok = (ok_l if "L" in active_arms else not ok_l) and (ok_r if "R" in active_arms else not ok_r)
+            return ok, f"pb={pb.round(3).tolist()} pc={pc.round(3).tolist()}"
         sc, sg = d.xpos[m.body("shape_coral").id], d.xpos[m.body("shape_gold").id]
         dc, dg = float(np.linalg.norm(sc[:2] - np.array([0.158, 0.048]))), float(np.linalg.norm(sg[:2] - np.array([0.158, -0.048])))
-        return bool(dc <= 0.055 and dg <= 0.055 and sc[2] >= 0.015 and sg[2] >= 0.015), f"dc={dc:.3f} dg={dg:.3f}"
+        ok_l = bool(dc <= 0.055 and sc[2] >= 0.015)
+        ok_r = bool(dg <= 0.055 and sg[2] >= 0.015)
+        ok = (ok_l if "L" in active_arms else not ok_l) and (ok_r if "R" in active_arms else not ok_r)
+        return ok, f"dc={dc:.3f} dg={dg:.3f}"
 
-    def run_closed_loop(self, task: str | None = None, seed: int = 0, do_reset: bool = True, step_fn: Any = None, observe_fn: Any = None, phase_fn: Any = None) -> tuple[bool, float, str]:
+    def run_closed_loop(
+        self, task: str | None = None, seed: int = 0, do_reset: bool = True,
+        step_fn: Any = None, observe_fn: Any = None, phase_fn: Any = None,
+        dag: dict[str, Any] | None = None, prompt: str = "",
+    ) -> tuple[bool, float, str]:
         """RGB-only closed-loop bimanual pick-and-place using mink QP IK and wrist-cam centering."""
         if task is not None:
             self.task = task if task in ("packing", "shape_sorting") else "packing"
@@ -290,21 +301,31 @@ class BimanualYAMArena:
             self.renderer.update_scene(self.data, camera="top_cam")
             top_rgb = self.renderer.render().copy()
         det = self.detect_targets_from_rgb(top_rgb=top_rgb)
+        low_p = (prompt or (dag or {}).get("task") or "").lower()
         if self.task == "packing":
             if not all(k in det for k in ("mint", "coral", "cardboard")): return False, round(self.ctrl_steps * 0.02, 2), f"missing_rgb_targets:{list(det)}"
             l_xy, r_xy, box_xy = det["mint"][:2], det["coral"][:2], det["cardboard"][:2]
             l_place, r_place = np.array([box_xy[0] - 0.030, box_xy[1] + 0.026, 0.042]), np.array([box_xy[0] - 0.030, box_xy[1] - 0.028, 0.040])
             l_col, r_col, l_z, r_z, l_wz, r_wz, hov_dx = "mint", "coral", 0.022, 0.020, 0.033, 0.029, 0.0
+            only_l = ("mint" in low_p or "green" in low_p) and not ("coral" in low_p or "orange" in low_p or "red" in low_p or "both" in low_p)
+            only_r = ("coral" in low_p or "orange" in low_p or "red" in low_p) and not ("mint" in low_p or "green" in low_p or "both" in low_p)
         else:
             slots = self._detect_sort_slots_from_rgb(top_rgb)
             if not all(k in det for k in ("coral", "gold")) or slots is None: return False, round(self.ctrl_steps * 0.02, 2), f"missing_rgb_targets:{list(det)}"
             l_slot, r_slot = slots
             l_xy, r_xy = det["coral"][:2], det["gold"][:2]
             l_col, r_col, l_z, r_z, l_wz, r_wz, hov_dx = "coral", "gold", 0.016, 0.014, 0.014, 0.014, -0.035
+            only_l = ("coral" in low_p or "orange" in low_p or "red" in low_p) and not ("gold" in low_p or "yellow" in low_p or "both" in low_p)
+            only_r = ("gold" in low_p or "yellow" in low_p) and not ("coral" in low_p or "orange" in low_p or "red" in low_p or "both" in low_p)
+        active_arms: tuple[str, ...] = ("L",) if only_l else (("R",) if only_r else ("L", "R"))
+        l_home_q, r_home_q = np.array([-0.100, 1.0, 1.3, -1.5, 0.0, -0.100]), np.array([0.100, 1.0, 1.3, -1.5, 0.0, 0.100])
+
+        def _mask_arms(ql: np.ndarray, gl: float, qr: np.ndarray, gr: float) -> tuple[np.ndarray, float, np.ndarray, float]:
+            return (ql if "L" in active_arms else l_home_q), (gl if "L" in active_arms else 0.037), (qr if "R" in active_arms else r_home_q), (gr if "R" in active_arms else 0.037)
 
         if phase_fn: phase_fn("Hover & center wrist cams")
         ql, qr = self.solve_bimanual_mink([l_xy[0] + hov_dx, l_xy[1], 0.14], [r_xy[0] + hov_dx, r_xy[1], 0.14])
-        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=20, settle=12, step_fn=step_fn)
+        self._move_smooth(*_mask_arms(ql, 0.037, qr, 0.037), n_steps=20, settle=12, step_fn=step_fn)
         obs_w = observe_fn() if observe_fn is not None else None
         poses = (obs_w or {}).get("cam_poses") or {}
         l_ref = self._refine_from_wrist_cam("left_wrist_cam", l_col, l_wz, l_xy, l_shape_bar=(self.task == "shape_sorting"), rgb=(obs_w or {}).get("left_wrist_rgb"), cam_pos=poses.get("left_wrist_cam", (None, None))[0], cam_rot=poses.get("left_wrist_cam", (None, None))[1])
@@ -323,20 +344,20 @@ class BimanualYAMArena:
         if phase_fn: phase_fn("Descend & pinch grasp")
         for z_l, z_r, n_st, stl in ((0.14, 0.14, 14, 10), (0.065, 0.065, 14, 8), (l_z, r_z, 16, 12)):
             ql, qr = self.solve_bimanual_mink([l_site_xy[0], l_site_xy[1], z_l], [r_site_xy[0], r_site_xy[1], z_r], r_l, r_r)
-            self._move_smooth(ql, 0.037, qr, 0.037, n_steps=n_st, settle=stl, step_fn=step_fn)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=16, settle=10, step_fn=step_fn)
+            self._move_smooth(*_mask_arms(ql, 0.037, qr, 0.037), n_steps=n_st, settle=stl, step_fn=step_fn)
+        self._move_smooth(*_mask_arms(ql, 0.000, qr, 0.000), n_steps=16, settle=10, step_fn=step_fn)
         if phase_fn: phase_fn("Lift & transfer")
         ql, qr = self.solve_bimanual_mink([l_site_xy[0], l_site_xy[1], 0.14], [r_site_xy[0], r_site_xy[1], 0.14], r_l, r_r)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=18, settle=8, step_fn=step_fn)
+        self._move_smooth(*_mask_arms(ql, 0.000, qr, 0.000), n_steps=18, settle=8, step_fn=step_fn)
         ql, qr = self.solve_bimanual_mink([l_place[0], l_place[1], 0.14], [r_place[0], r_place[1], 0.14], r_l_place, _YAM_R_DOWN)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=22, settle=10, step_fn=step_fn)
+        self._move_smooth(*_mask_arms(ql, 0.000, qr, 0.000), n_steps=22, settle=10, step_fn=step_fn)
         if phase_fn: phase_fn("Place & release")
         ql, qr = self.solve_bimanual_mink(l_place, r_place, r_l_place, _YAM_R_DOWN)
-        self._move_smooth(ql, 0.000, qr, 0.000, n_steps=16, settle=10, step_fn=step_fn)
-        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=14, settle=8, step_fn=step_fn)
+        self._move_smooth(*_mask_arms(ql, 0.000, qr, 0.000), n_steps=16, settle=10, step_fn=step_fn)
+        self._move_smooth(*_mask_arms(ql, 0.037, qr, 0.037), n_steps=14, settle=8, step_fn=step_fn)
         ql, qr = self.solve_bimanual_mink([l_place[0], l_place[1], 0.14], [r_place[0], r_place[1], 0.14], r_l_place, _YAM_R_DOWN)
-        self._move_smooth(ql, 0.037, qr, 0.037, n_steps=14, settle=6, step_fn=step_fn)
-        ok, msg = self.check_success()
+        self._move_smooth(*_mask_arms(ql, 0.037, qr, 0.037), n_steps=14, settle=6, step_fn=step_fn)
+        ok, msg = self.check_success(active_arms=active_arms)
         return ok, round(self.ctrl_steps * 0.02, 2), msg
 
     def run_demo_cycle(self) -> tuple[bool, float]:
@@ -441,14 +462,81 @@ class RebotArena:
 
     def run_closed_loop(
         self, seed: int = 0, do_reset: bool = True, step_fn: Any = None, phase_fn: Any = None,
-        targets: tuple[str, ...] = ("red", "blue"),
+        targets: tuple[str, ...] = ("red", "blue"), dag: dict[str, Any] | None = None,
     ) -> tuple[bool, float, str]:
-        """RGB-only closed-loop pick-and-place of requested cube(s) into tray using mink QP IK."""
+        """RGB-only closed-loop execution of Turn-0 DAG ops (`pick`, `place`/stack, `move`, `push`, `inspect`) or tray sort."""
         if do_reset:
             self.reset(seed=seed)
+        det = self.detect_targets_from_rgb()
+        steps = list((dag or {}).get("steps") or [])
+        has_custom_dag = bool(steps) and any(
+            s.get("op") in ("move", "push", "sweep", "inspect")
+            or s.get("stack_align")
+            or (s.get("op") == "place" and str(s.get("target") or "") not in ("bin", "tray", "goal", ""))
+            for s in steps
+        )
+        if has_custom_dag:
+            cur_grip = 0.042
+            picked_col: str | None = None
+            last_op = ""
+            last_goal = np.array([0.30, 0.0, 0.02])
+            for st in steps:
+                op = str(st.get("op") or "")
+                tgt_s = str(st.get("target") or "")
+                xyz = np.asarray(st.get("xyz") or [0.28, 0.0, 0.022], dtype=np.float64).copy()
+                if tgt_s in det and "box_2d" not in st:
+                    xyz[:2] = det[tgt_s][:2]
+                elif tgt_s in ("bin", "tray") and "tray" in det:
+                    xyz[:2] = det["tray"][:2]
+                if op == "pick":
+                    picked_col = tgt_s if tgt_s in ("red", "blue") else picked_col
+                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], 0.14]), 0.042, 42, 8, step_fn)
+                    q_g = self.solve_mink([xyz[0], xyz[1], max(0.022, float(xyz[2]))])
+                    self._move_smooth(q_g, 0.042, 32, 8, step_fn)
+                    self._move_smooth(q_g, 0.002, 22, 10, step_fn)
+                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], 0.15]), 0.002, 32, 8, step_fn)
+                    cur_grip = 0.002
+                elif op == "place":
+                    pz = 0.058 if st.get("stack_align") else max(0.040, float(xyz[2]))
+                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], 0.15]), cur_grip, 42, 8, step_fn)
+                    q_p = self.solve_mink([xyz[0], xyz[1], pz])
+                    self._move_smooth(q_p, cur_grip, 32, 10, step_fn)
+                    self._move_smooth(q_p, 0.042, 20, 8, step_fn)
+                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], 0.16]), 0.042, 26, 6, step_fn)
+                    cur_grip, last_goal = 0.042, np.array([xyz[0], xyz[1], pz])
+                elif op == "move":
+                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], float(xyz[2])]), cur_grip, 34, 8, step_fn)
+                    last_goal = xyz.copy()
+                elif op in ("push", "sweep"):
+                    g = np.asarray(st.get("goal_xyz") or [xyz[0] + 0.08, xyz[1], 0.022], dtype=np.float64)
+                    if str(st.get("target") or "") in det:
+                        xyz[:2] = det[str(st["target"])][:2]
+                    u = g[:2] - xyz[:2]
+                    u = u / max(float(np.linalg.norm(u)), 1e-4)
+                    p0 = xyz[:2] - 0.04 * u
+                    self._move_smooth(self.solve_mink([p0[0], p0[1], 0.12]), 0.002, 32, 6, step_fn)
+                    self._move_smooth(self.solve_mink([p0[0], p0[1], 0.022]), 0.002, 26, 6, step_fn)
+                    self._move_smooth(self.solve_mink([g[0], g[1], 0.022]), 0.002, 38, 8, step_fn)
+                    self._move_smooth(self.solve_mink([g[0], g[1], 0.12]), 0.042, 24, 6, step_fn)
+                    cur_grip, last_goal = 0.042, g.copy()
+                elif op == "inspect":
+                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], max(0.12, float(xyz[2]))]), cur_grip, 30, 6, step_fn)
+                    last_goal = np.array([xyz[0], xyz[1], max(0.12, float(xyz[2]))])
+                last_op = op
+            pr, pb = self.data.xpos[self.model.body("cube_red").id], self.data.xpos[self.model.body("cube_blue").id]
+            p_act = pr if picked_col == "red" else (pb if picked_col == "blue" else pr)
+            if last_op == "move" and cur_grip < 0.01:
+                ok_c = bool(p_act[2] > 0.08)
+            elif any(s.get("stack_align") for s in steps):
+                ok_c = bool(max(pr[2], pb[2]) > 0.045 and np.linalg.norm(pr[:2] - pb[:2]) < 0.035)
+            elif last_op in ("place", "push", "sweep"):
+                ok_c = bool(np.linalg.norm(p_act[:2] - last_goal[:2]) < 0.065 and p_act[2] > 0.005)
+            else:
+                ok_c = bool(np.linalg.norm(self.data.site_xpos[self.model.site("grasp_site").id] - last_goal) < 0.035)
+            return ok_c, round(self.ctrl_steps * 0.02, 2), f"dag_op={last_op} red={pr.round(3).tolist()} blue={pb.round(3).tolist()}"
+
         if not targets:
             return False, round(self.ctrl_steps * 0.02, 2), "noop_instruction"
-        det = self.detect_targets_from_rgb()
         if not all(k in det for k in (*targets, "tray")):
             return False, round(self.ctrl_steps * 0.02, 2), f"missing_rgb_targets:{list(det)}"
         tx, ty = float(det["tray"][0]), float(det["tray"][1])
@@ -481,11 +569,11 @@ class RebotArena:
 
 
 def _usd_link_geoms(prim: Any, mass_attr: float | None, default_len: float) -> list[str]:
-    """Convert UsdGeom shapes under a link prim into non-colliding MuJoCo geoms."""
+    """Convert UsdGeom shapes under a link prim into colliding MuJoCo geoms."""
     from pxr import Usd, UsdGeom  # type: ignore
 
-    geoms, rgba = [], 'contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"'
-    for gp in [prim, *(c for c in prim.GetChildren() if "Joint" not in c.GetTypeName() and not c.IsA(UsdGeom.Xform))]:
+    geoms, rgba = [], 'contype="2" conaffinity="2" rgba="0.88 0.90 0.94 1"'
+    for gp in [prim, *(c for c in prim.GetChildren() if "Joint" not in c.GetTypeName() and not c.IsA(UsdGeom.Xform) and not c.IsA(UsdGeom.Camera))]:
         ms = f' mass="{mass_attr:.4f}"' if (mass_attr and not geoms) else ""
         if gp.IsA(UsdGeom.Cube):
             sz = float(UsdGeom.Cube(gp).GetSizeAttr().Get() or 0.05) / 2.0
@@ -504,7 +592,7 @@ def _usd_link_geoms(prim: Any, mass_attr: float | None, default_len: float) -> l
     return geoms or [f'<geom type="capsule" fromto="0 0 0 0 0 {default_len:.4f}" size="0.020" mass="{mass_attr or 0.4:.4f}" {rgba}/>']
 
 
-def _parse_usd_with_pxr(usd_path: Path) -> list[dict[str, Any]]:
+def _parse_usd_with_pxr(usd_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     from pxr import Usd, UsdGeom, UsdPhysics  # type: ignore
 
     try:
@@ -513,11 +601,13 @@ def _parse_usd_with_pxr(usd_path: Path) -> list[dict[str, Any]]:
         raise ValueError(f"Failed to open OpenUSD stage {usd_path}: {exc}") from exc
     if stage is None:
         raise ValueError(f"Failed to open OpenUSD stage {usd_path}")
-    j_prims = [p for p in stage.Traverse() if p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint) or "Joint" in p.GetTypeName()]
-    if not j_prims:
-        j_prims = [p for p in stage.Traverse() if p.IsA(UsdGeom.Xform) and re.match(r"^(joint|shoulder|elbow|wrist)", p.GetName(), re.I)]
+    all_j = [p for p in stage.Traverse() if p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint) or "Joint" in p.GetTypeName()]
+    if not all_j:
+        all_j = [p for p in stage.Traverse() if p.IsA(UsdGeom.Xform) and re.match(r"^(joint|shoulder|elbow|wrist)", p.GetName(), re.I)]
+    arm_j_prims = [p for p in all_j if "grip" not in p.GetName().lower() and "finger" not in p.GetName().lower()]
+    grip_j_prims = [p for p in all_j if "grip" in p.GetName().lower() or "finger" in p.GetName().lower()]
     parsed: list[dict[str, Any]] = []
-    for i, jp in enumerate(j_prims[:7]):
+    for i, jp in enumerate(arm_j_prims[:7]):
         is_slide = jp.IsA(UsdPhysics.PrismaticJoint)
         j_api = (UsdPhysics.PrismaticJoint if is_slide else UsdPhysics.RevoluteJoint)(jp)
         default_ax = "0 0 1" if i == 0 else "0 1 0"
@@ -539,60 +629,77 @@ def _parse_usd_with_pxr(usd_path: Path) -> list[dict[str, Any]]:
         mass = float(UsdPhysics.MassAPI(lp).GetMassAttr().Get()) if lp.HasAPI(UsdPhysics.MassAPI) else None
         mass = mass if (mass is not None and np.isfinite(mass) and mass > 0.0) else None
         parsed.append({"name": jp.GetName(), "jtype": "slide" if is_slide else "hinge", "axis": axis, "range": (lo, hi), "pos": [float(tr[0]), float(tr[1]), float(tr[2])], "mass": mass, "geoms": _usd_link_geoms(lp, mass, 0.14 if i > 0 else 0.08)})
-    return parsed or [{"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None} for i, jn in enumerate(("j1", "j2", "j3", "j4", "j5"))]
+    extras: dict[str, Any] = {"cameras": [], "tcp_pos": None, "grip_joints": [p.GetName() for p in grip_j_prims[:2]]}
+    for cp in stage.Traverse():
+        if cp.IsA(UsdGeom.Camera):
+            xf = UsdGeom.Xformable(cp)
+            tr = xf.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation() if xf else (0.22, 0.0, 0.55)
+            fl = float(UsdGeom.Camera(cp).GetFocalLengthAttr().Get() or 24.0)
+            va = float(UsdGeom.Camera(cp).GetVerticalApertureAttr().Get() or 20.955)
+            fovy = float(np.clip(2.0 * np.rad2deg(np.arctan2(va * 0.5, max(fl, 1.0))), 35.0, 90.0))
+            extras["cameras"].append({"name": cp.GetName(), "pos": [float(tr[0]), float(tr[1]), float(tr[2])], "fovy": fovy})
+        elif cp.IsA(UsdGeom.Xform) and any(t in cp.GetName().lower() for t in ("tcp", "grasp_site", "gripperframe", "ee_site")):
+            xf = UsdGeom.Xformable(cp)
+            tr = xf.GetLocalTransformation().ExtractTranslation() if xf else (0.0, 0.0, 0.05)
+            extras["tcp_pos"] = [float(tr[0]), float(tr[1]), float(tr[2])]
+    specs_out = parsed or [{"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None} for i, jn in enumerate(("j1", "j2", "j3", "j4", "j5"))]
+    return specs_out, extras
 
 
-def _parse_usd_regex_fallback(usd_path: Path) -> list[dict[str, Any]]:
+def _parse_usd_regex_fallback(usd_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     raw = usd_path.read_bytes()
     if raw.startswith(b"PXR-USDC"):
         raise ValueError("Binary .usdc OpenUSD requires `pip install usd-core`, or export as ASCII .usda.")
     txt = raw.decode("utf-8", errors="ignore")
     names = re.findall(r'def\s+Physics(?:Revolute|Prismatic)?Joint\s+"([^"]+)"', txt) or re.findall(r'def\s+Xform\s+"(joint[^"]+|shoulder[^"]+|elbow[^"]+|wrist[^"]+)"', txt) or ["j1", "j2", "j3", "j4", "j5"]
-    return [{"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None} for i, jn in enumerate(names[:7])]
+    arm_n = [n for n in names if "grip" not in n.lower() and "finger" not in n.lower()] or names
+    return [{"name": jn, "jtype": "hinge", "axis": "0 0 1" if i == 0 else "0 1 0", "range": (-2.8, 2.8), "pos": [0.0, 0.0, 0.0], "mass": None, "geoms": None} for i, jn in enumerate(arm_n[:7])], {"cameras": [], "tcp_pos": None, "grip_joints": []}
 
 
 def _usda_to_mjcf(usd_path: Path) -> str:
     """Convert an OpenUSD (.usd/.usda/.usdc) articulation stage into runnable MuJoCo XML."""
     try:
         import pxr  # type: ignore  # noqa: F401
-        specs = _parse_usd_with_pxr(usd_path)
+        specs, extras = _parse_usd_with_pxr(usd_path)
     except ImportError:
-        specs = _parse_usd_regex_fallback(usd_path)
+        specs, extras = _parse_usd_regex_fallback(usd_path)
     n, has_real_pos = len(specs), any(float(np.linalg.norm(s["pos"])) > 1e-4 for s in specs)
     default_offsets = [0.06, 0.08] + [0.14] * max(0, n - 3) + ([0.06] if n >= 3 else [])
-    nested_open, nested_close, acts, ee_z = [], [], [], 0.06
+    nested_open, nested_close, acts = [], [], []
     for i, sp in enumerate(specs):
         jn, (lo, hi) = sp["name"], sp["range"]
         pos = sp["pos"] if has_real_pos else [0.0, 0.0, default_offsets[i]]
         next_len = float(np.linalg.norm(specs[i + 1]["pos"])) if (has_real_pos and i + 1 < n and float(np.linalg.norm(specs[i + 1]["pos"])) > 1e-4) else (default_offsets[i + 1] if i + 1 < len(default_offsets) else 0.06)
-        geoms = sp["geoms"] if sp["geoms"] is not None else [f'<geom type="capsule" fromto="0 0 0 0 0 {next_len:.4f}" size="0.020" mass="0.4" contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>']
+        geoms = sp["geoms"] if sp["geoms"] is not None else [f'<geom type="capsule" fromto="0 0 0 0 0 {next_len:.4f}" size="0.020" mass="0.4" contype="2" conaffinity="2" rgba="0.88 0.90 0.94 1"/>']
         nested_open.append(f'<body name="link_{jn}" pos="{pos[0]:.5f} {pos[1]:.5f} {pos[2]:.5f}"><joint name="{jn}" type="{sp["jtype"]}" axis="{sp["axis"]}" range="{lo:.4f} {hi:.4f}" damping="0.5"/>{"".join(geoms)}')
         nested_close.append("</body>")
         acts.append(f'<position name="{jn}" joint="{jn}" ctrlrange="{lo:.4f} {hi:.4f}" kp="140" kv="14"/>')
-    if nested_open:
-        nested_open[-1] += (
-            f'<body name="ee_gripper" pos="0 0 {ee_z:.4f}"><geom type="box" size="0.012 0.036 0.008" pos="0 0 0.008" mass="0.08" contype="0" conaffinity="0" rgba="0.2 0.2 0.25 1"/>'
-            '<site name="tcp_site" pos="0 0 0.050" size="0.008"/><camera name="wrist_cam" pos="0.03 0 0.02" xyaxes="0 -1 0 0.3 0 0.95" fovy="60"/>'
-            '<body name="grip_left_body" pos="0 0.030 0.016"><joint name="grip_left" type="slide" axis="0 -1 0" range="0 0.030" damping="1.0"/><geom type="box" size="0.010 0.004 0.024" pos="0 0 0.024" mass="0.03" condim="6" friction="2.2 0.05 0.01" rgba="0.15 0.15 0.2 1"/></body>'
-            '<body name="grip_right_body" pos="0 -0.030 0.016"><joint name="grip_right" type="slide" axis="0 1 0" range="0 0.030" damping="1.0"/><geom type="box" size="0.010 0.004 0.024" pos="0 0 0.024" mass="0.03" condim="6" friction="2.2 0.05 0.01" rgba="0.15 0.15 0.2 1"/></body></body>'
-        )
-    acts.extend(['<position name="grip_left" joint="grip_left" ctrlrange="0 0.030" kp="150" kv="10"/>', '<position name="grip_right" joint="grip_right" ctrlrange="0 0.030" kp="150" kv="10"/>'])
-    return (
+    if nested_open and extras.get("tcp_pos"):
+        tp = extras["tcp_pos"]
+        nested_open[-1] += f'<site name="tcp_site" pos="{tp[0]:.4f} {tp[1]:.4f} {tp[2]:.4f}" size="0.008"/>'
+    cam_xml = ""
+    for c in extras.get("cameras") or []:
+        cp = c["pos"]
+        if "top" in c["name"].lower() or cp[2] > 0.35:
+            cam_xml += f'<camera name="{c["name"]}" pos="{cp[0]:.4f} {cp[1]:.4f} {cp[2]:.4f}" xyaxes="0 -1 0 1 0 0" fovy="{c["fovy"]:.1f}"/>'
+        elif nested_open:
+            nested_open[-1] += f'<camera name="{c["name"]}" pos="0.03 0 0.02" xyaxes="0 -1 0 0.3 0 0.95" fovy="{c["fovy"]:.1f}"/>'
+    raw_xml = (
         f'<mujoco model="usd_{usd_path.stem}"><compiler angle="radian"/><option timestep="0.002" integrator="implicitfast" cone="elliptic" iterations="40"/>'
-        f'<worldbody><light pos="0.4 -0.4 1.2" dir="-0.3 0.3 -1"/><geom name="table" type="box" size="0.5 0.5 0.02" pos="0.2 0 -0.02" condim="6" friction="1 0.03 0.005" rgba="0.86 0.80 0.70 1"/>'
-        f'<camera name="top_cam" pos="0.22 0 0.55" xyaxes="0 -1 0 1 0 0" fovy="58"/>'
-        '<body name="cube_red" pos="0.22 -0.04 0.018"><freejoint name="cube_red_jnt"/>'
-        '<geom name="cube_red_geom" type="box" size="0.018 0.018 0.018" mass="0.03" condim="6" friction="1.8 0.04 0.005" rgba="0.9 0.15 0.15 1"/></body>'
-        '<body name="cube_blue" pos="0.22 0.04 0.018"><freejoint name="cube_blue_jnt"/>'
-        '<geom name="cube_blue_geom" type="box" size="0.018 0.018 0.018" mass="0.03" condim="6" friction="1.8 0.04 0.005" rgba="0.15 0.30 0.90 1"/></body>'
-        '<body name="bin" pos="0.22 0.13 0"><freejoint name="bin_jnt"/>'
-        '<geom type="box" size="0.055 0.055 0.002" pos="0 0 0.002" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
-        '<geom type="box" size="0.002 0.055 0.016" pos="0.053 0 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
-        '<geom type="box" size="0.002 0.055 0.016" pos="-0.053 0 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
-        '<geom type="box" size="0.055 0.002 0.016" pos="0 0.053 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/>'
-        '<geom type="box" size="0.055 0.002 0.016" pos="0 -0.053 0.016" mass="0.02" condim="6" friction="1.8 0.04 0.005" rgba="0.16 0.65 0.28 1"/></body>'
-        f'{"".join(nested_open)}{"".join(reversed(nested_close))}</worldbody><actuator>{"".join(acts)}</actuator></mujoco>'
+        f'<worldbody>{cam_xml}{"".join(nested_open)}{"".join(reversed(nested_close))}</worldbody><actuator>{"".join(acts)}</actuator></mujoco>'
     )
+    return _rig_custom_spec(mujoco.MjSpec.from_string(raw_xml)).to_xml()
+
+
+def _rpy_to_quat_str(rpy_str: str) -> str:
+    vals = [float(v) for v in rpy_str.split()[:3]]
+    r, p, y = (vals + [0.0, 0.0, 0.0])[:3]
+    cr, sr, cp, sp, cy, sy = np.cos(r * 0.5), np.sin(r * 0.5), np.cos(p * 0.5), np.sin(p * 0.5), np.cos(y * 0.5), np.sin(y * 0.5)
+    w = cr * cp * cy + sr * sp * sy
+    x = sr * cp * cy - cr * sp * sy
+    yv = cr * sp * cy + sr * cp * sy
+    z = cr * cp * sy - sr * sp * cy
+    return f"{w:.6f} {x:.6f} {yv:.6f} {z:.6f}"
 
 
 def _urdf_to_mjcf(urdf_path: Path) -> str:
@@ -610,7 +717,7 @@ def _urdf_to_mjcf(urdf_path: Path) -> str:
     def _link_geoms(lname: str) -> str:
         el = links.get(lname)
         if el is None:
-            return '<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020" mass="0.4" contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>'
+            return '<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020" mass="0.4" contype="2" conaffinity="2" rgba="0.88 0.90 0.94 1"/>'
         m_el = el.find("inertial/mass")
         mass = float(m_el.attrib.get("value", 0.4)) if m_el is not None else 0.4
         mass = mass if mass > 1e-4 else 0.4
@@ -621,27 +728,28 @@ def _urdf_to_mjcf(urdf_path: Path) -> str:
                 continue
             orig = vis.find("origin")
             xyz = orig.attrib.get("xyz", "0 0 0") if orig is not None else "0 0 0"
+            q_attr = f' quat="{_rpy_to_quat_str(orig.attrib["rpy"])}"' if (orig is not None and "rpy" in orig.attrib) else ""
             ms = f' mass="{mass:.4f}"' if not geoms else ""
-            rgba = 'contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"'
+            rgba = 'contype="2" conaffinity="2" rgba="0.88 0.90 0.94 1"'
             if (b := geom_el.find("box")) is not None:
                 sx, sy, sz = [max(0.004, float(v) / 2.0) for v in b.attrib.get("size", "0.04 0.04 0.08").split()[:3]]
-                geoms.append(f'<geom type="box" pos="{xyz}" size="{sx:.4f} {sy:.4f} {sz:.4f}"{ms} {rgba}/>')
+                geoms.append(f'<geom type="box" pos="{xyz}"{q_attr} size="{sx:.4f} {sy:.4f} {sz:.4f}"{ms} {rgba}/>')
             elif (cy := geom_el.find("cylinder")) is not None:
                 r, h = float(cy.attrib.get("radius", 0.022)), float(cy.attrib.get("length", 0.08)) / 2.0
-                geoms.append(f'<geom type="cylinder" pos="{xyz}" size="{r:.4f} {h:.4f}"{ms} {rgba}/>')
+                geoms.append(f'<geom type="cylinder" pos="{xyz}"{q_attr} size="{r:.4f} {h:.4f}"{ms} {rgba}/>')
             elif (sp := geom_el.find("sphere")) is not None:
-                geoms.append(f'<geom type="sphere" pos="{xyz}" size="{float(sp.attrib.get("radius", 0.025)):.4f}"{ms} {rgba}/>')
+                geoms.append(f'<geom type="sphere" pos="{xyz}"{q_attr} size="{float(sp.attrib.get("radius", 0.025)):.4f}"{ms} {rgba}/>')
             else:
                 geoms.append(f'<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020"{ms} {rgba}/>')
-        return "".join(geoms) or f'<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020" mass="{mass:.4f}" contype="0" conaffinity="0" rgba="0.88 0.90 0.94 1"/>'
+        return "".join(geoms) or f'<geom type="capsule" fromto="0 0 0 0 0 0.08" size="0.020" mass="{mass:.4f}" contype="2" conaffinity="2" rgba="0.88 0.90 0.94 1"/>'
 
     def _build_body(lname: str, j_el: ET.Element | None = None) -> str:
-        pos, euler, j_xml = "0 0 0", "0 0 0", ""
+        pos, quat, j_xml = "0 0 0", "1 0 0 0", ""
         if j_el is not None:
             orig = j_el.find("origin")
             if orig is not None:
                 pos = orig.attrib.get("xyz", "0 0 0")
-                euler = orig.attrib.get("rpy", "0 0 0")
+                quat = _rpy_to_quat_str(orig.attrib.get("rpy", "0 0 0"))
             jtype = j_el.attrib.get("type", "revolute")
             if jtype != "fixed":
                 jn = j_el.attrib.get("name", f"j_{lname}")
@@ -653,11 +761,11 @@ def _urdf_to_mjcf(urdf_path: Path) -> str:
                 mj_t = "slide" if jtype == "prismatic" else "hinge"
                 j_xml = f'<joint name="{jn}" type="{mj_t}" axis="{ax}" range="{lo:.4f} {hi:.4f}" damping="0.5"/>'
         kids = "".join(_build_body(cj.find("child").attrib["link"], cj) for cj in children_of.get(lname, []))
-        return f'<body name="{lname}" pos="{pos}" euler="{euler}">{j_xml}{_link_geoms(lname)}{kids}</body>'
+        return f'<body name={quoteattr(lname)} pos="{pos}" quat="{quat}">{j_xml}{_link_geoms(lname)}{kids}</body>'
 
     roots = [ln for ln in links if ln not in child_names] or (list(links)[:1])
     bodies_xml = "".join(_build_body(r) for r in roots)
-    return f'<mujoco model="urdf_{urdf_path.stem}"><compiler angle="radian" eulerseq="xyz"/><worldbody>{bodies_xml}</worldbody></mujoco>'
+    return f'<mujoco model={quoteattr("urdf_" + urdf_path.stem)}><compiler angle="radian"/><worldbody>{bodies_xml}</worldbody></mujoco>'
 
 
 def _add_pos_actuator(spec: mujoco.MjSpec, name: str, joint: str, lo: float, hi: float, kp: float = 140.0, kv: float = 14.0) -> None:
@@ -703,7 +811,10 @@ def _rig_custom_spec(spec: mujoco.MjSpec) -> mujoco.MjSpec:
         b for b in spec.bodies
         if b.name != "world" and any(j.type in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE) for j in b.joints)
     ]
-    if len(spec.sites) == 0 and arm_bodies:
+    has_tcp = any(s.name in ("tcp_site", "grasp_site", "gripperframe", "left_tcp", "attachment_site") for s in spec.sites if s.name)
+    has_grip = any("grip" in j.name.lower() or "finger" in j.name.lower() for j in spec.joints if j.name)
+    has_wcam = any("wrist" in c.name.lower() for c in spec.cameras if c.name)
+    if arm_bodies and (not has_tcp or not has_grip or not has_wcam):
         leaf = max(arm_bodies, key=_depth)
         z_max = 0.0
         for g in leaf.geoms:
@@ -713,38 +824,55 @@ def _rig_custom_spec(spec: mujoco.MjSpec) -> mujoco.MjSpec:
                 hz = float(g.size[2]) if g.type == mujoco.mjtGeom.mjGEOM_BOX else (float(g.size[1]) if g.type in (mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_CYLINDER) else float(g.size[0]))
                 z_max = max(z_max, float(g.pos[2]) + hz)
         ee_z = float(np.clip(z_max if z_max > 0.01 else 0.06, 0.02, 0.25))
-        has_grip = any("grip" in j.name.lower() or "finger" in j.name.lower() for j in spec.joints if j.name)
-        has_wcam = any("wrist" in c.name.lower() for c in spec.cameras if c.name)
         if not has_grip:
             ee = leaf.add_body(name="ee_gripper", pos=[0.0, 0.0, ee_z])
             palm = ee.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.012, 0.036, 0.008], pos=[0.0, 0.0, 0.008], mass=0.08, rgba=[0.2, 0.2, 0.25, 1.0])
             palm.contype = palm.conaffinity = 0
-            ee.add_site(name="tcp_site", pos=[0.0, 0.0, 0.050], size=[0.008, 0.008, 0.008])
+            if leaf.name:
+                spec.add_exclude(bodyname1=leaf.name, bodyname2="ee_gripper")
+            if not has_tcp:
+                ee.add_site(name="tcp_site", pos=[0.0, 0.0, 0.050], size=[0.008, 0.008, 0.008])
             if not has_wcam:
                 wc = ee.add_camera(name="wrist_cam", pos=[0.03, 0.0, 0.02], fovy=60.0)
                 wc.alt.type = mujoco.mjtOrientation.mjORIENTATION_XYAXES
                 wc.alt.xyaxes = [0.0, -1.0, 0.0, 0.3, 0.0, 0.95]
             for side, sy, ax in (("grip_left", 0.030, [0.0, -1.0, 0.0]), ("grip_right", -0.030, [0.0, 1.0, 0.0])):
                 fb = ee.add_body(name=f"{side}_body", pos=[0.0, sy, 0.016])
+                spec.add_exclude(bodyname1="ee_gripper", bodyname2=f"{side}_body")
+                if leaf.name:
+                    spec.add_exclude(bodyname1=leaf.name, bodyname2=f"{side}_body")
                 fb.add_joint(name=side, type=mujoco.mjtJoint.mjJNT_SLIDE, axis=ax, range=[0.0, 0.030], damping=1.0)
                 fg = fb.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.010, 0.004, 0.024], pos=[0.0, 0.0, 0.024], mass=0.03, rgba=[0.15, 0.15, 0.2, 1.0])
                 fg.condim, fg.friction = 6, [2.2, 0.05, 0.01]
                 _add_pos_actuator(spec, side, side, 0.0, 0.030, kp=150.0, kv=10.0)
+            spec.add_exclude(bodyname1="grip_left_body", bodyname2="grip_right_body")
         else:
-            leaf.add_site(name="tcp_site", pos=[0.0, 0.0, ee_z], size=[0.008, 0.008, 0.008])
+            if not has_tcp:
+                leaf.add_site(name="tcp_site", pos=[0.0, 0.0, ee_z], size=[0.008, 0.008, 0.008])
             if not has_wcam:
                 wc = leaf.add_camera(name="wrist_cam", pos=[0.03, 0.0, ee_z], fovy=60.0)
                 wc.alt.type = mujoco.mjtOrientation.mjORIENTATION_XYAXES
                 wc.alt.xyaxes = [0.0, -1.0, 0.0, 0.3, 0.0, 0.95]
 
-    if "top_cam" not in {c.name for c in spec.cameras}:
+    has_top = any("top" in c.name.lower() for c in spec.cameras if c.name)
+    if not has_top:
         spec.worldbody.add_light(pos=[0.4, -0.4, 1.2], dir=[-0.3, 0.3, -1.0])
         if "table" not in {g.name for g in spec.geoms}:
             tg = spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.5, 0.5, 0.02], pos=[0.2, 0.0, -0.02], rgba=[0.86, 0.80, 0.70, 1.0])
-            tg.condim, tg.friction = 6, [1.0, 0.03, 0.005]
+            tg.condim, tg.friction, tg.contype, tg.conaffinity = 6, [1.0, 0.03, 0.005], 3, 3
+            for b in spec.bodies:
+                if b.parent and b.parent.name == "world" and b.name and not any(j.type == mujoco.mjtJoint.mjJNT_FREE for j in b.joints):
+                    spec.add_exclude(bodyname1="world", bodyname2=b.name)
         tc = spec.worldbody.add_camera(name="top_cam", pos=[0.22, 0.0, 0.55], fovy=58.0)
         tc.alt.type = mujoco.mjtOrientation.mjORIENTATION_XYAXES
         tc.alt.xyaxes = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0]
+    elif "table" not in {g.name for g in spec.geoms}:
+        spec.worldbody.add_light(pos=[0.4, -0.4, 1.2], dir=[-0.3, 0.3, -1.0])
+        tg = spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.5, 0.5, 0.02], pos=[0.2, 0.0, -0.02], rgba=[0.86, 0.80, 0.70, 1.0])
+        tg.condim, tg.friction, tg.contype, tg.conaffinity = 6, [1.0, 0.03, 0.005], 3, 3
+        for b in spec.bodies:
+            if b.parent and b.parent.name == "world" and b.name and not any(j.type == mujoco.mjtJoint.mjJNT_FREE for j in b.joints):
+                spec.add_exclude(bodyname1="world", bodyname2=b.name)
 
     if not any(j.type == mujoco.mjtJoint.mjJNT_FREE for j in spec.joints):
         for cname, pos, rgba in (
@@ -781,7 +909,8 @@ def _load_custom_mjcf_or_urdf(p: Path) -> mujoco.MjModel:
                 if "<mujoco" in txt:
                     spec = mujoco.MjSpec.from_file(str(p))
                 else:
-                    inj = re.sub(r"(<robot\b[^>]*>)", rf"\1<mujoco><compiler discardvisual='false' meshdir='{p.parent}'/></mujoco>", txt, count=1)
+                    mdir = quoteattr(str(p.parent))
+                    inj = re.sub(r"(<robot\b[^>]*>)", lambda m_re: f"{m_re.group(1)}<mujoco><compiler discardvisual='false' meshdir={mdir}/></mujoco>", txt, count=1)
                     spec = mujoco.MjSpec.from_string(inj)
             except Exception:
                 spec = None
@@ -873,6 +1002,7 @@ class _LeRobotEnvBridge:
         self.adapter, sim = adapter, adapter._sim_env
         self.model, self.data, self.cam_pos0, self.cam_quat0, self.dispatched = sim.model, sim.data, sim.cam_pos0, sim.cam_quat0, 0
         self._last_jaw = -999.0
+        self._last_act_ts = 0.0
 
     def step_ctrl(self, q_rad: np.ndarray) -> None:
         q_arr = np.asarray(q_rad, dtype=np.float64)[: len(self.adapter._jnt_keys)]
@@ -885,9 +1015,14 @@ class _LeRobotEnvBridge:
         vals = np.rad2deg(q_arr) if self.adapter.use_degrees else q_arr
         self.adapter.send_action({k: round(float(v), 4) for k, v in zip(self.adapter._jnt_keys, vals)})
         self.dispatched += 1
-        self.adapter._sync_from_obs(self.adapter.observe())
+        self._last_act_ts = time.perf_counter()
+        self.adapter._sync_joints_only(self.adapter.observe_joints())
 
     def observe(self) -> dict[str, Any]:
+        if not self.adapter.dry_run and not hasattr(self.adapter.robot, "get_joint_positions") and self._last_act_ts > 0.0:
+            since = time.perf_counter() - self._last_act_ts
+            if 0.0 < since < self.adapter.uvc_settle_s:
+                time.sleep(self.adapter.uvc_settle_s - since)
         q_rad, top, wrist = self.adapter._sync_from_obs(self.adapter.observe())
         return {"top_rgb": top, "wrist_rgb": wrist, "q_rad": q_rad}
 
@@ -902,9 +1037,10 @@ class LeRobotAdapter:
         workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
         max_speed_mps: float | None = None, z_floor_m: float = 0.005,
         keepout_boxes: list[tuple[list[float], list[float]]] | None = None,
-        dry_run: bool = False, allow_replan: bool | None = None,
+        dry_run: bool = False, allow_replan: bool | None = None, uvc_settle_s: float = 0.0,
     ) -> None:
         self.robot, self.use_degrees, self.dry_run, self.allow_replan = robot, use_degrees, dry_run, allow_replan
+        self.uvc_settle_s = float(uvc_settle_s)
         self.workspace_bounds = workspace_bounds
         self._custom_cams = load_camera_calibration(calib_path) if (calib_path and Path(calib_path).exists()) else cameras
         self._sim_env = SO101BenchEnv("so101_pick_place", width=320, height=240)
@@ -931,6 +1067,11 @@ class LeRobotAdapter:
     def observe(self) -> dict[str, Any]:
         return self.robot.get_observation()
 
+    def observe_joints(self) -> dict[str, Any]:
+        if hasattr(self.robot, "get_joint_positions") and callable(self.robot.get_joint_positions):
+            return self.robot.get_joint_positions()
+        return self.robot.get_observation()
+
     def send_action(self, action: dict[str, float]) -> Any:
         return self.robot.send_action(action)
 
@@ -939,11 +1080,15 @@ class LeRobotAdapter:
         has_pos, has_bare = any(isinstance(k, str) and k.endswith(".pos") for k in obs), any(j in obs for j in jnames)
         return [f"{j}.pos" if f"{j}.pos" in obs else (j if (j in obs or (has_bare and not has_pos)) else f"{j}.pos") for j in jnames]
 
-    def _sync_from_obs(self, obs: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _sync_joints_only(self, obs: dict[str, Any]) -> np.ndarray:
         q_cur = self._sim_env.data.qpos[self._spine.qadr].copy()
         q_rad = np.asarray([(float(np.deg2rad(float(obs[k]))) if self.use_degrees else float(obs[k])) if k in obs and isinstance(obs[k], (int, float, np.floating)) else float(q_cur[i]) for i, k in enumerate(self._jnt_keys)], dtype=np.float64)
         self._sim_env.data.qpos[self._spine.qadr], self._sim_env.data.ctrl[self._spine.act_ids] = q_rad, q_rad
         mujoco.mj_forward(self._sim_env.model, self._sim_env.data)
+        return q_rad
+
+    def _sync_from_obs(self, obs: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        q_rad = self._sync_joints_only(obs)
         top = next((obs[k] for k in ("top_rgb", "top", "observation.images.top") if k in obs and isinstance(obs[k], np.ndarray)), None)
         wrist = next((obs[k] for k in ("wrist_rgb", "wrist", "observation.images.wrist") if k in obs and isinstance(obs[k], np.ndarray)), None)
         if top is None:
@@ -970,9 +1115,9 @@ class LeRobotAdapter:
         )
         dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=(lambda t, o, p: mock_neon_plan(t, o, p)), workspace_bounds=self.workspace_bounds)
         eyes.resolve_step_boxes(dag, obbs)
-        if not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
-            dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
         vlm_calls, extra, replan_cb = _vlm_calls(br), [0, 0], None
+        if vlm_calls == 0 and not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
+            dag = mock_neon_plan(instruction if instruction not in TASKS else task_key, oj, br.priors["active"])
         replan_on = (os.environ.get("REFLEX_VLM_MODE") != "mock" and vlm_calls > 0) if self.allow_replan is None else bool(self.allow_replan)
         if replan_on:
             def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
@@ -1033,7 +1178,7 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
         ren.close()
     cid = m.camera(top_cam).id
     br = brain or Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json")
-    eyes = Eyes({"width": 320, "height": 240, "top_pos": m.cam_pos[cid], "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"])
+    eyes = Eyes({"width": 320, "height": 240, "top_pos": d.cam_xpos[cid], "top_rot": d.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"])
     obbs = eyes.extract_top_obbs(top_rgb)
     jpg, oj = eyes.build_turn0_packet(top_rgb, wrist_rgb, obbs)
     dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
@@ -1044,15 +1189,22 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
     steps = [s for s in dag.get("steps", []) if s.get("op") in ("pick", "place", "move", "push", "sweep", "inspect")]
     if not steps and not obbs:
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], "target_not_detected_from_rgb")
-    if not steps:
+    if not steps and calls == 0:
         steps = [{"op": "pick", "target": obbs[0]["color"], "xyz": obbs[0]["xyz"]}]
+    if not steps:
+        return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], "empty_vlm_plan")
     grip_jnts = [m.joint(i).name for i in range(m.njnt) if m.joint(i).name and ("grip" in m.joint(i).name.lower() or "finger" in m.joint(i).name.lower())]
     freeze_dofs, sid = _collect_freeze_dofs(m), m.site(tcp_site).id
     arm_act_ids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n) for n in arm_jnts]
     grip_act_ids = [aid for n in grip_jnts if (aid := mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n)) >= 0]
     if grip_act_ids:
         g_lo, g_hi = float(m.actuator_ctrlrange[grip_act_ids[0], 0]), float(m.actuator_ctrlrange[grip_act_ids[0], 1])
-        grip_open, grip_close = float(np.clip(0.002, g_lo, g_hi)), float(np.clip(0.024, g_lo, g_hi)) if g_hi > 0.005 else g_hi
+        g_jid = m.joint(grip_jnts[0]).id
+        closes_inward = float(np.dot(m.body_pos[int(m.jnt_bodyid[g_jid])], m.jnt_axis[g_jid])) < -1e-5
+        if closes_inward:
+            grip_open, grip_close = float(np.clip(0.002, g_lo, g_hi)), (float(np.clip(0.024, g_lo, g_hi)) if g_hi > 0.005 else g_hi)
+        else:
+            grip_open, grip_close = g_hi, g_lo
     else:
         grip_open, grip_close = 0.0, 0.0
 
@@ -1157,30 +1309,45 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
         frame_cb(m, d, top_cam, w_cam)
 
     if tracked_bids:
+        last_op = str(steps[-1].get("op") or "")
+        last_xyz = np.asarray(steps[-1].get("goal_xyz") or steps[-1].get("xyz") or [0.22, 0.0, 0.04], dtype=np.float64)
         moved_dz = max(float(d.xpos[bid][2] - p0_map[bid][2]) for bid in tracked_bids)
         moved_dxy = max(float(np.linalg.norm(d.xpos[bid][:2] - p0_map[bid][:2])) for bid in tracked_bids)
-        ok = bool(moved_dz > 0.025 or moved_dxy > 0.025)
+        on_table = all(float(d.xpos[bid][2]) > 0.004 for bid in tracked_bids)
+        if last_op == "place":
+            bin_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "bin")
+            goal_xy = d.xpos[bin_bid][:2] if (steps[-1].get("target") == "bin" and bin_bid >= 0) else last_xyz[:2]
+            ok = bool(on_table and any(float(np.linalg.norm(d.xpos[bid][:2] - goal_xy)) < 0.095 for bid in tracked_bids))
+        elif last_op == "move" and cur_grip == grip_close:
+            ok = bool(moved_dz > 0.035)
+        elif last_op in ("push", "sweep"):
+            ok = bool(on_table and moved_dxy > 0.025 and any(float(np.linalg.norm(d.xpos[bid][:2] - last_xyz[:2])) < 0.085 for bid in tracked_bids))
+        else:
+            ok = bool(moved_dz > 0.025)
     else:
         moved_dz, moved_dxy = 0.0, 0.0
-        ok = bool(steps)
+        last_xyz = np.asarray(steps[-1].get("xyz") or [0.22, 0.0, 0.08], dtype=np.float64)
+        if steps[-1].get("op") == "inspect":
+            last_xyz[2] = max(0.08, float(last_xyz[2]))
+        ok = bool(float(np.linalg.norm(d.site_xpos[sid] - last_xyz)) < 0.035)
     return RunResult(ok, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} src=eyes_top_cam dz={moved_dz:.3f} dxy={moved_dxy:.3f}")
 
 
 class Harness:
     """LeRobot-inspired 5-line unified jetRUA interface across YAM, reBot B601, SO-101, LeRobot & USD."""
 
-    def __init__(self, backend: Any, name: str = "so101") -> None:
-        self.backend, self.name = backend, name
+    def __init__(self, backend: Any, name: str = "so101", allow_replan: bool | None = None) -> None:
+        self.backend, self.name, self.allow_replan = backend, name, allow_replan
         self.brain = Brain(priors_path=ROOT / "artifacts" / f"{name.replace(':', '_')}_priors.json")
 
     @classmethod
-    def from_robot(cls, target: str | Path = "bimanual_yam", **kw: Any) -> Harness:
+    def from_robot(cls, target: str | Path = "bimanual_yam", allow_replan: bool | None = None, **kw: Any) -> Harness:
         info = load_robot_spec(target, **kw)
-        return cls(info, name=info["kind"])
+        return cls(info, name=info["kind"], allow_replan=allow_replan)
 
     @classmethod
     def from_lerobot(cls, robot: Any, use_degrees: bool = True, **kw: Any) -> Harness:
-        return cls(from_lerobot(robot, use_degrees=use_degrees, **kw), name="lerobot")
+        return cls(from_lerobot(robot, use_degrees=use_degrees, **kw), name="lerobot", allow_replan=kw.get("allow_replan"))
 
     def close(self) -> None:
         if isinstance(self.backend, dict) and (env := self.backend.get("env")) is not None and hasattr(env, "close"):
@@ -1196,35 +1363,37 @@ class Harness:
     def run(self, instruction: str = "pick_place", seed: int = 0) -> RunResult:
         if isinstance(self.backend, LeRobotAdapter):
             return self.backend.run(instruction, brain=self.brain)
+        t0 = time.perf_counter()
         env = self.backend["env"] if isinstance(self.backend, dict) and "env" in self.backend else None
         low = instruction.lower()
         if isinstance(env, BimanualYAMArena):
             env.task = "shape_sorting" if "sort" in low else "packing"
             obs = env.reset(seed=seed)
             cid = env.model.camera("top_cam").id
-            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0})
+            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0})
             obbs = eyes.extract_top_obbs(obs["top_cam"])
             jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs)
-            _, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
+            dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
             if is_noop_instruction(instruction):
-                return RunResult(False, 0.0, _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], "noop_instruction")
-            ok, sim_s, details = env.run_closed_loop(task=env.task, seed=seed, do_reset=False)
-            return RunResult(ok, sim_s, _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], details)
+                return RunResult(False, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], "noop_instruction")
+            ok, sim_s, details = env.run_closed_loop(task=env.task, seed=seed, do_reset=False, dag=dag, prompt=instruction)
+            return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], f"{details} sim_s={sim_s}")
         if isinstance(env, RebotArena):
             obs = env.reset(seed=seed)
             cid = env.model.camera("top_cam").id
-            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
+            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
             obbs = eyes.extract_top_obbs(obs["top_cam"])
             jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["wrist_cam"], obbs)
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)))
+            eyes.resolve_step_boxes(dag, obbs)
             if is_noop_instruction(instruction):
                 targets: tuple[str, ...] = ()
             else:
                 explicit = tuple(c for c in ("red", "blue") if c in low)
                 from_dag = tuple(dict.fromkeys(str(s.get("target")) for s in dag.get("steps", []) if s.get("op") == "pick" and s.get("target") in ("red", "blue")))
                 targets = explicit if 0 < len(explicit) < 2 else (from_dag if (from_dag and _vlm_calls(self.brain) > 0) else ("red", "blue"))
-            ok, sim_s, details = env.run_closed_loop(seed=seed, do_reset=False, targets=targets)
-            return RunResult(ok, sim_s, _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], details)
+            ok, sim_s, details = env.run_closed_loop(seed=seed, do_reset=False, targets=targets, dag=dag)
+            return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], f"{details} sim_s={sim_s}")
         if isinstance(env, SO101BenchEnv):
             task = instruction if instruction in TASKS else (
                 "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
@@ -1236,10 +1405,11 @@ class Harness:
             jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs)
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
             eyes.resolve_step_boxes(dag, obbs)
-            if not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
-                dag = mock_neon_plan(instruction, oj, self.brain.priors["active"])
             vlm_calls, extra, replan_cb = _vlm_calls(self.brain), [0, 0], None
-            if os.environ.get("REFLEX_VLM_MODE") != "mock" and vlm_calls > 0:
+            if vlm_calls == 0 and not dag.get("steps") and not dag.get("code") and not is_noop_instruction(instruction):
+                dag = mock_neon_plan(instruction, oj, self.brain.priors["active"])
+            replan_on = (os.environ.get("REFLEX_VLM_MODE") != "mock" and vlm_calls > 0) if self.allow_replan is None else bool(self.allow_replan)
+            if replan_on:
                 def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
                     o_now = eyes.extract_top_obbs(obs_now["top_rgb"])
                     j_now, oj_now = eyes.build_turn0_packet(obs_now["top_rgb"], obs_now["wrist_rgb"], o_now)
@@ -1251,5 +1421,6 @@ class Harness:
             res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"], replan_fn=replan_cb)
             ok, msg = env.check_success()
             self.brain.update_priors_sync(ok, res, obbs)
-            return RunResult(ok, round(env.ctrl_steps * 0.02, 2), vlm_calls + extra[0], tok + extra[1], "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], msg)
+            sim_s = round(env.ctrl_steps * 0.02, 2)
+            return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], f"{msg} sim_s={sim_s}")
         return _run_custom_mujoco(self.backend, instruction, brain=self.brain)

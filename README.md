@@ -62,7 +62,7 @@ Closed-loop `mink` QP inverse kinematics picking randomized red and blue cubes i
   <img src="./docs/assets/demo_rebot.gif" alt="jetRUA Seeed reBot B601 MuJoCo IK pick and place preview" width="100%">
 </p>
 
-| **Bimanual YAM (`95.0%` · `19/20`)** | **SO-101 Camera-Bumped Pick & Place (`92.5%` Tier-0)** |
+| **Bimanual YAM (`95.0%` · `19/20`)** | **SO-101 Camera-Bumped 4-Task DR (`82.5%` · `66/80`, `20/20` Pick-Place)** |
 | :---: | :---: |
 | Dual 6-DoF arms via `top_cam` + dual wrist cams ([▶ MP4](./docs/demos/bimanual_yam_packing.mp4)) | `±2 cm / ±3.5°` camera jitter solved via 2-height wrist parallax ([▶ MP4](./docs/demos/so101_pick_place.mp4)) |
 | <img src="./docs/assets/demo_bimanual_yam.gif" alt="Bimanual YAM demo" width="100%"> | <img src="./docs/assets/demo_pick_place.gif" alt="SO-101 pick-place demo" width="100%"> |
@@ -71,7 +71,7 @@ Closed-loop `mink` QP inverse kinematics picking randomized red and blue cubes i
 
 ## Self-Calibration Across Episodes (MuJoCo DR)
 
-Across 60 live-Gemini episodes with `±2 cm / ±3.5°` camera perturbations and zero depth sensors, `priors.json` updates camera XY offsets from grasp encoders (`75%` cold on Ep 1 → `100%` by Ep 5; see [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)):
+Across 60 deterministic episodes (`3` bumped rigs × `4` tasks × `5` sequential episodes) with `±2 cm / ±3.5°` camera perturbations and zero depth sensors, `priors.json` updates camera XY offsets from triangulated grasp encoders and promotes `single_flyby` speed-ups once `>= 3` consistent grasps accumulate (`83.3%` / `15.64 s` cold on Ep 1 → `91.7%` / `13.10 s` by Ep 5; see [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)):
 
 <p align="center">
   <img src="./docs/assets/learning_curve.svg" alt="jetRUA Ep 1 to Ep 5 self-calibrating learning curve in MuJoCo DR" width="100%">
@@ -83,13 +83,13 @@ Across 60 live-Gemini episodes with `±2 cm / ±3.5°` camera perturbations and 
 
 | Robot / Source | One-Line Loader | Notes |
 | :--- | :--- | :--- |
-| **Seeed `reBot` B601** | `Harness.from_robot("rebot")` | 6-DoF + gripper MuJoCo IK preview (`CERN-OHL-W-2.0` assets) |
-| **Bimanual YAM (`i2rt_yam`)** | `Harness.from_robot("bimanual_yam")` | Dual 6-DoF arms, `packing` & `shape_sorting` |
-| **SO-101 Tabletop** | `Harness.from_robot("so101")` | 5-DoF + jaw, 4 domain-randomized tasks |
-| **LeRobot Hardware** | `Harness.from_lerobot(robot)` | Wraps any `Robot.get_observation()` / `send_action()` |
-| **Any USD / URDF / MJCF** | `Harness.from_robot("bot.usd")` | Auto-parses joints, grippers, TCP & cameras |
+| **Seeed `reBot` B601** | `Harness.from_robot("rebot")` | 6-DoF + gripper MuJoCo `mink` QP IK (`pick`, `place`/stack, `move`, `push`, `inspect`) |
+| **Bimanual YAM (`i2rt_yam`)** | `Harness.from_robot("bimanual_yam")` | Dual 6-DoF arms, `packing` & `shape_sorting` (selective single-arm or bimanual) |
+| **SO-101 Tabletop** | `Harness.from_robot("so101")` | 5-DoF + jaw, `robo.*` Python policies, `box_2d`, & 4 domain-randomized tasks |
+| **LeRobot Hardware** | `Harness.from_lerobot(robot)` | 50 Hz SO-101 follower bridge out of the box (custom arms via `EmbodimentConfig`) |
+| **Custom USD / URDF / MJCF** | `Harness.from_robot("bot.usd")` | Parses joints, cameras & TCP sites (synthesizes missing gripper/table/cameras) |
 
-- **1-Paste LLM:** `jetrua auth "<KEY_OR_URL>"` supports Anthropic, OpenAI, Gemini, OpenRouter, Ollama (`qwen2.5:3b`, `< 8 GB` VRAM), or Gemini CLI — see [`CONNECT_LLM.md`](./CONNECT_LLM.md).
+- **1-Paste LLM:** `jetrua auth "<KEY_OR_URL>"` supports Anthropic, OpenAI, Gemini, OpenRouter, local/LAN/Tailscale Ollama (`qwen2.5:3b`, `< 8 GB` VRAM), or `agy` — see [`CONNECT_LLM.md`](./CONNECT_LLM.md).
 - **MCP Agent Server:** `claude mcp add jetrua -- jetrua mcp` (see [`AGENTS.md`](./AGENTS.md)).
 
 ### Real Hardware & Camera Setup
@@ -106,6 +106,6 @@ Mount your main RGB webcam either overhead (`75°–90°`) or on a front-side tr
   <img src="./docs/assets/architecture_map.png" alt="jetRUA Architecture — Turn-0 LLM vs Local 50 Hz CPU Runtime" width="100%">
 </p>
 
-1. **1 LLM Call at Turn 0:** The LLM receives camera frames + object boxes and outputs a JSON action sequence once per episode.
-2. **Fast Local Safety & 50 Hz Control:** `jetRUA` dry-runs contacts in MuJoCo (`12 ms`), refines depth with 2-stop wrist triangulation (`< 2 mm`, no depth sensor), solves 5/6-joint IK on CPU (`0 MB` VRAM), and auto-retries drops locally.
-3. **Self-Calibrating `priors.json`:** Real grasp encoder positions update camera offsets after each episode and promote faster trajectories with automatic rollback.
+1. **1 LLM Call at Turn 0 (+ Lazy Turn-1 `escalate()`):** The LLM inspects the un-stitched `512×512` `top_cam` frame + OBBs and emits either an AST-sandboxed `robo.*` Python policy or a JSON action sequence.
+2. **Trajectory & Keepout Preflight + 50 Hz Control:** `jetRUA` checks interpolated waypoints, table contacts, and RGB-derived container walls in a shadow `MjData` twin, refines depth with 2-stop wrist triangulation (`< 2 mm`, no depth sensor), solves 5/6-joint IK on CPU (`0 MB` VRAM), and auto-retries missed grasps in place.
+3. **Self-Calibrating `priors.json`:** Triangulated grasp encoder positions update camera XY offsets after each episode (`>= 3`-sample Canary promotion with automatic rollback).

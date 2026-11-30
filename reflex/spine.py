@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 import time, mujoco, numpy as np
 
+from reflex.eyes import CUBE_COLORS
 from reflex.sim_bench import HOME_DEG
 
 
@@ -32,6 +33,7 @@ class Spine:
     ) -> None:
         self.env, self.cfg, self.m, self.d_real = env, cfg, env.model, env.data
         self.z_floor_m, self.max_speed_mps, self.keepout_boxes = float(z_floor_m), max_speed_mps, list(keepout_boxes or [])
+        self._dynamic_keepouts: list[tuple[list[float], list[float], str]] = []
         self.wrist_cam_offset = wrist_cam_offset
         self.d_sandbox = mujoco.MjData(self.m)
         all_j = list(cfg.arm_joints) + [cfg.gripper_joint]
@@ -143,8 +145,33 @@ class Spine:
                     return best_q, best_err
         return best_q, best_err
 
+    def set_obstacle_obbs(self, obbs: list[dict[str, Any]] | None, active_target: str | None = None) -> None:
+        """Register RGB-observed rigid container walls (e.g. `bin` walls) as keepouts when not grasping the container."""
+        self._dynamic_keepouts.clear()
+        if not obbs or str(active_target or "").lower() in ("bin", "tray", "green_tray", "green_bin"):
+            return
+        for o in obbs:
+            if o.get("kind") == "bin":
+                corners = o.get("corners_xy")
+                if isinstance(corners, list) and len(corners) == 4:
+                    for k in range(4):
+                        c0, c1 = corners[k], corners[(k + 1) % 4]
+                        lo = [min(float(c0[0]), float(c1[0])) - 0.008, min(float(c0[1]), float(c1[1])) - 0.008, 0.0]
+                        hi = [max(float(c0[0]), float(c1[0])) + 0.008, max(float(c0[1]), float(c1[1])) + 0.008, 0.035]
+                        self._dynamic_keepouts.append((lo, hi, "bin_wall"))
+                else:
+                    bx, by = float(o["xyz"][0]), float(o["xyz"][1])
+                    hx, hy = [max(0.04, float(d) * 0.5) for d in (o.get("dims_m") or [0.11, 0.11])]
+                    for lo, hi in (
+                        ([bx + hx - 0.010, by - hy - 0.006, 0.0], [bx + hx + 0.008, by + hy + 0.006, 0.035]),
+                        ([bx - hx - 0.008, by - hy - 0.006, 0.0], [bx - hx + 0.010, by + hy + 0.006, 0.035]),
+                        ([bx - hx - 0.006, by + hy - 0.010, 0.0], [bx + hx + 0.006, by + hy + 0.008, 0.035]),
+                        ([bx - hx - 0.006, by - hy - 0.008, 0.0], [bx + hx + 0.006, by - hy + 0.010, 0.035]),
+                    ):
+                        self._dynamic_keepouts.append((lo, hi, "bin_wall"))
+
     def _preflight_detail(self, q_target: np.ndarray, jaw_ctrl: float) -> tuple[bool, str]:
-        """Check TCP floor, keepout boxes, AND real MuJoCo table/self-collision contacts (`d_sandbox.ncon`)."""
+        """Check TCP floor, keepout/obstacle boxes, AND real MuJoCo table/self-collision contacts (`d_sandbox.ncon`)."""
         self._sync_sandbox(np.append(q_target, jaw_ctrl))
         p = self.d_sandbox.site_xpos[self.site_id]
         if float(p[2]) < self.z_floor_m:
@@ -152,6 +179,9 @@ class Spine:
         for lo, hi in self.keepout_boxes:
             if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
                 return False, "keepout"
+        for lo, hi, tag in self._dynamic_keepouts:
+            if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
+                return False, f"collision:{tag}"
         mujoco.mj_collision(self.m, self.d_sandbox)
         for ci in range(int(self.d_sandbox.ncon)):
             con = self.d_sandbox.contact[ci]
@@ -162,9 +192,19 @@ class Spine:
                 n1, n2 = (self.m.geom(con.geom1).name or ""), (self.m.geom(con.geom2).name or "")
                 if "table" in (n1, n2):
                     return False, f"collision:{n1 or b1}<->{n2 or b2}"
-                adj = b1 == b2 or int(self.m.body_parentid[b1]) == b2 or int(self.m.body_parentid[b2]) == b1
-                if not adj and self._jaw_bid not in (b1, b2):
+                p1, p2 = int(self.m.body_parentid[b1]), int(self.m.body_parentid[b2])
+                adj = b1 == b2 or p1 == b2 or p2 == b1 or (p1 == p2 and self._jaw_bid in (b1, b2))
+                if not adj:
                     return False, f"collision:{n1 or b1}<->{n2 or b2}"
+        return True, "ok"
+
+    def _preflight_trajectory(self, q0: np.ndarray, q_arm: np.ndarray, jaw_ctrl: float) -> tuple[bool, str]:
+        """Verify intermediate cosine trajectory waypoints (not just endpoint) against floor, keepouts & contacts."""
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            s = 0.5 - 0.5 * np.cos(np.pi * frac)
+            ok, reason = self._preflight_detail(q0 + s * (q_arm - q0), jaw_ctrl)
+            if not ok:
+                return False, reason
         return True, "ok"
 
     def _preflight_12ms(self, q_target: np.ndarray, jaw_ctrl: float) -> bool:
@@ -189,7 +229,7 @@ class Spine:
         if self.max_speed_mps is not None:
             spd = min(spd, self.max_speed_mps)
         q0, jaw_ctrl = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_to_ctrl(jaw_val)
-        ok, reason = self._preflight_detail(q_arm, jaw_ctrl)
+        ok, reason = self._preflight_trajectory(q0, q_arm, jaw_ctrl)
         if not ok:
             tcp = self.fk_tcp(self.d_real.qpos[self.qadr])[0]
             self.last_receipt = {"ok": False, "collision": reason, "jaw_deg": round(self.jaw_value(), 2), "tcp_xyz": [round(float(v), 4) for v in tcp]}
@@ -290,7 +330,7 @@ class Spine:
             held, stalled = _descend_grasp(xyz, 0.055)
         # Earnest local multi-angle/offset exploration for unseen or asymmetric objects if still unheld
         if not held:
-            is_known_cube = str(target_hint or "") in ("red", "blue", "yellow")
+            is_known_cube = str(target_hint or "") in CUBE_COLORS
             probe_trials = ((0.014, 0.0, yaw + 0.78), (-0.014, 0.0, yaw - 0.78)) if not is_known_cube else ()
             for dx, dy, y_try in probe_trials:
                 cand_xyz = np.array([float(np.clip(xyz[0] + dx, 0.12, 0.33)), float(np.clip(xyz[1] + dy, -0.18, 0.18)), z_grasp])
@@ -362,7 +402,7 @@ class Spine:
         for color, st, pheld in goals:
             if (c := max((o for o in obbs if o["color"] == color and o["kind"] in ("cube", "object")), key=lambda o: o["area"], default=None)) is None: continue
             c_xyz, stack, ptgt = np.array(c["xyz"], dtype=np.float64), bool(st.get("stack_align", False)), str(st.get("target") or "")
-            align_col = str(st.get("align_target") or (ptgt if ptgt in ("red", "blue", "yellow") else "blue"))
+            align_col = str(st.get("align_target") or (ptgt if ptgt in CUBE_COLORS else "blue"))
             g = (next((o for o in obbs if o["color"] == align_col and o["kind"] == "cube"), None) if stack else
                  next((o for o in obbs if o["kind"] == "bin"), None) if ptgt == "bin" else
                  next((o for o in obbs if o["color"] == ptgt.removeprefix("zone_") and o["kind"] == "zone"), None) if ptgt else None)
@@ -415,9 +455,12 @@ class Spine:
         p = priors or {}; self.cruise_speed, p_mode = float(p.get("cruise_speed_mps", 0.15)), str(p.get("parallax_mode", "two_stop"))
         self.grasp_history.clear(); ep_cam_delta, misses, goals, sweeps, last_pick = np.zeros(2), 0, [], [], (None, True)
         carrying, carry_yaw, carry_w90 = False, 0.0, True
+        obs_obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"]) if eyes is not None else []
+        self.set_obstacle_obbs(obs_obbs, active_target=None)
         if dag.get("code"):
             from reflex.dsl import execute_policy_code
             res = execute_policy_code(str(dag["code"]), self, eyes=eyes, priors=p)
+            self.set_obstacle_obbs(None)
             if (res.get("escalated") or res.get("misses", 0) > 0) and callable(replan_fn):
                 obs_now = dict(self.env.observe())
                 obs_now["receipts"], obs_now["escalate_reason"] = res.get("logs", []), res.get("escalate_reason", "")
@@ -431,17 +474,19 @@ class Spine:
             keep_carry_yaw = carrying and (not carry_w90) and op in ("move", "place") and float(st.get("yaw", 0.0)) == 0.0 and st.get("pitch_deg") is None
             yaw = carry_yaw if keep_carry_yaw else (float(st["yaw"]) if "yaw" in st else (carry_yaw if carrying else 0.0))
             tgt = st.get("target")
+            self.set_obstacle_obbs(obs_obbs, active_target=(str(tgt) if op == "pick" else None))
             pitch = None if st.get("pitch_deg") is None else float(np.deg2rad(float(st["pitch_deg"])))
-            wrap90 = False if keep_carry_yaw else bool(st.get("wrap_mod90", pitch is None and (op == "place" or str(tgt or "") in ("red", "blue", "yellow", ""))))
+            is_zone = str(tgt or "").startswith("zone_")
+            wrap90 = False if (keep_carry_yaw or is_zone) else bool(st.get("wrap_mod90", pitch is None and (op == "place" or str(tgt or "") in (*CUBE_COLORS, ""))))
             if op == "pick":
-                m_jump = float(st.get("max_jump", 0.035 if "box_2d" in st else 0.055))
+                m_jump = st.get("max_jump", 0.035 if "box_2d" in st else (None if str(tgt or "") in CUBE_COLORS else 0.055))
                 held, ref_xyz = self.pick(xyz, yaw, eyes=eyes, target_hint=tgt, parallax=bool(st.get("parallax", True)), parallax_mode=p_mode, max_jump=m_jump, pitch=pitch, wrap_mod90=wrap90)
                 last_pick, carrying, carry_yaw, carry_w90 = (tgt, held), bool(held), yaw, wrap90
                 if held and float(np.linalg.norm(ref_xyz[:2] - raw_xyz[:2])) < 0.085: ep_cam_delta = ref_xyz[:2] - raw_xyz[:2]
                 elif not held: misses += 1
             elif op == "place":
                 ptgt, pheld = last_pick; last_pick, carrying = (None, True), False
-                align_col = str(st.get("align_target") or (tgt if tgt in ("red", "blue", "yellow") else "blue"))
+                align_col = str(st.get("align_target") or (tgt if tgt in CUBE_COLORS else "blue"))
                 if pheld: self.place(xyz, yaw, eyes=eyes, stack_align=bool(st.get("stack_align", False)), target_hint=align_col, pitch=pitch, wrap_mod90=wrap90)
                 if ptgt and (not pheld or st.get("stack_align") or str(tgt or "") in ("bin", "zone_red", "zone_blue")):
                     goals.append((ptgt, st, pheld))
@@ -467,6 +512,7 @@ class Spine:
         is_bench_task = str(dag.get("task") or "") in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep")
         if eyes is not None and (is_bench_task or any(str(s.get("target") or "") == "bin" and s.get("op") == "place" for s in dag.get("steps", []))) and (goals or sweeps):
             misses += self._verify_recover(goals, sweeps, eyes, ep_cam_delta, p_mode)
+        self.set_obstacle_obbs(None)
         if misses > 0 and callable(replan_fn):
             new_dag = replan_fn(self.env.observe(), misses)
             if isinstance(new_dag, dict) and (new_dag.get("steps") or new_dag.get("code")):

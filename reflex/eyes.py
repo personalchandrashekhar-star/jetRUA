@@ -5,6 +5,8 @@ import json, time
 from typing import Any
 import cv2, numpy as np
 
+CUBE_COLORS: tuple[str, ...] = ("red", "orange", "yellow", "blue", "purple")
+
 
 def _quat_to_mat(q: np.ndarray) -> np.ndarray:
     w, x, y, z = q / max(float(np.linalg.norm(q)), 1e-9)
@@ -26,7 +28,11 @@ class Eyes:
     ) -> None:
         self.w, self.h = int(nominal_cams["width"]), int(nominal_cams["height"])
         self.top_pos = np.asarray(nominal_cams["top_pos"], dtype=np.float64)
-        self.top_rot = _quat_to_mat(np.asarray(nominal_cams["top_quat"], dtype=np.float64))
+        self.top_rot = (
+            np.asarray(nominal_cams["top_rot"], dtype=np.float64).reshape(3, 3)
+            if "top_rot" in nominal_cams and nominal_cams["top_rot"] is not None
+            else _quat_to_mat(np.asarray(nominal_cams["top_quat"], dtype=np.float64))
+        )
         self.top_fy = (self.h / 2.0) / np.tan(np.deg2rad(float(nominal_cams["top_fovy"])) / 2.0)
         self.wrist_fy = (self.h / 2.0) / np.tan(np.deg2rad(float(nominal_cams["wrist_fovy"])) / 2.0)
         self.priors, self.last_cv_wall_s = priors or {}, 0.0
@@ -46,10 +52,10 @@ class Eyes:
         lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(lab[:, :, 0])
         hsv = cv2.cvtColor(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), cv2.COLOR_RGB2HSV)
         r_m = cv2.inRange(hsv, (0, 55, 45), (10, 255, 255)) | cv2.inRange(hsv, (166, 55, 45), (180, 255, 255))
-        o_m = cv2.inRange(hsv, (10, 75, 55), (17, 255, 255))
+        o_m = cv2.inRange(hsv, (11, 85, 55), (21, 255, 255))
         b_m = cv2.inRange(hsv, (96, 80, 45), (132, 255, 255)) | cv2.inRange(hsv, (85, 24, 190), (132, 90, 255))
         p_m = cv2.inRange(hsv, (132, 55, 45), (165, 255, 255))
-        y_m = cv2.inRange(hsv, (17, 62, 65), (39, 255, 255))
+        y_m = cv2.inRange(hsv, (22, 62, 65), (39, 255, 255))
         g_m = cv2.inRange(hsv, (42, 60, 40), (88, 255, 255))
         k = np.ones((3, 3), np.uint8)
         return {c: cv2.morphologyEx(m, cv2.MORPH_OPEN, k) for c, m in (("red", r_m), ("orange", o_m), ("blue", b_m), ("purple", p_m), ("yellow", y_m), ("green", g_m))}
@@ -83,15 +89,19 @@ class Eyes:
                         short_v = eigvecs[:, 0]  # minor eigenvector = narrowest local pinch axis
                         aspect = max(aspect, float(np.sqrt(max(eigvals[1], 1e-9) / max(eigvals[0], 1e-9))))
         yaw = float(np.arctan2(short_v[1], short_v[0]))
+        w90 = bool(aspect <= 1.32 and knd == "cube")
+        if w90:
+            yaw = float(((yaw + np.pi / 4.0) % (np.pi / 2.0)) - np.pi / 4.0)
         out: dict[str, Any] = {
             "id": oid, "color": col, "kind": knd, "uv": [round(u_g, 1), round(v_g, 1)], "area": int(area),
             "xyz": [round(float(xy[0]), 4), round(float(xy[1]), 4), 0.0175],
             "yaw": round(yaw, 3), "dims_m": [round(max(l0, l1), 4), round(min(l0, l1), 4)],
-            "wrap_mod90": bool(aspect <= 1.32 and knd == "cube"),
+            "wrap_mod90": w90,
         }
         if knd == "bin":
             # Compute all 4 wall rim-pinch poses (jaw pinches thin wall perpendicular to rim, never hollow center!)
             corners = [self.top_pixel_to_xy(box[k][0], box[k][1], z_plane=0.020) for k in range(4)]
+            out["corners_xy"] = [[round(float(c[0]), 4), round(float(c[1]), 4)] for c in corners]
             rims = []
             for k in range(4):
                 mid = 0.5 * (corners[k] + corners[(k + 1) % 4])
@@ -126,13 +136,15 @@ class Eyes:
                 c_mask = np.zeros(mask.shape, dtype=np.uint8); cv2.drawContours(c_mask, [cnt], -1, 255, -1)
                 cv2.drawContours(accepted_mask, [cnt], -1, 255, -1)
                 p80_sat = float(np.percentile(hsv_raw[:, :, 1][c_mask > 0], 80))
-                if color in ("red", "blue") and area >= a_cube:
+                if color in CUBE_COLORS and area >= a_cube:
                     hi_sub = cv2.morphologyEx(c_mask & (hsv_raw[:, :, 1] >= 180).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
                     for sc in cv2.findContours(hi_sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
                         sa = float(cv2.contourArea(sc))
                         if a_min <= sa < a_cube:
                             srect = cv2.minAreaRect(sc); obbs.append(self._mk_obb(str(idx), color, "cube", srect, sa, self.top_pixel_to_xy(*srect[0], z_plane=0.0175))); idx += 1
                 kind = "cube" if (area < a_cube and p80_sat > 85.0) else ("bin" if color == "green" else ("zone" if area >= 950.0 * s_area else "object"))
+                if kind == "zone":
+                    xy = self.top_pixel_to_xy(*rect[0], z_plane=0.0005)
                 obbs.append(self._mk_obb(str(idx), "object" if kind == "object" else color, kind, rect, area, xy, c_mask=c_mask)); idx += 1
         obbs.extend(self._foreground_obbs(top_rgb, accepted_mask, start_id=idx))
         cubes = [o for o in obbs if o["kind"] == "cube"]
@@ -250,7 +262,7 @@ class Eyes:
             pick_fg = self._find_wrist_foreground_centroid(wrist_rgb)
             self.last_cv_wall_s += time.perf_counter() - t0
             return pick_fg
-        keys = [color] if known_color else ["red", "blue", "yellow"]
+        keys = [color] if known_color else list(CUBE_COLORS)
         s_area = max(0.5, (wrist_rgb.shape[0] * wrist_rgb.shape[1]) / (240.0 * 320.0))
         best, fallback, ker = None, None, np.ones((3, 3), np.uint8)
         hi_sat = (hsv_raw[:, :, 1] >= 165).astype(np.uint8) * 255
@@ -321,11 +333,16 @@ class Eyes:
         [spine.env.step_ctrl(spine.d_real.ctrl[spine.act_ids]) for _ in range(2)]
         ray1 = self._wrist_ray_at(spine, color)
         if ray1 is None:
-            # Strictly local +/- 2.5 cm nudge around VLM's target [nx, ny] — NEVER sweep across unrelated desk quadrants!
-            for fx, fy, fz in (
-                (float(np.clip(nx - 0.02, x_lo + 0.015, x_hi - 0.02)), float(np.clip(ny + 0.025, y_lo + 0.02, y_hi - 0.02)), 0.125),
-                (float(np.clip(nx + 0.02, x_lo + 0.015, x_hi - 0.02)), float(np.clip(ny - 0.025, y_lo + 0.02, y_hi - 0.02)), 0.125),
-            ):
+            # Color-gated search can sweep desk centers safely (strictly color-masked); color-blind fg stays <=2.5cm!
+            nudges = (
+                ((0.19, 0.06, 0.110), (0.24, 0.02, 0.110), (0.19, -0.02, 0.110))
+                if color in CUBE_COLORS
+                else (
+                    (float(np.clip(nx - 0.02, x_lo + 0.015, x_hi - 0.02)), float(np.clip(ny + 0.025, y_lo + 0.02, y_hi - 0.02)), 0.125),
+                    (float(np.clip(nx + 0.02, x_lo + 0.015, x_hi - 0.02)), float(np.clip(ny - 0.025, y_lo + 0.02, y_hi - 0.02)), 0.125),
+                )
+            )
+            for fx, fy, fz in nudges:
                 spine.move_tcp(np.array([fx, fy, fz]), 0.0, jaw_val=spine.cfg.jaw_max)
                 ray1 = self._wrist_ray_at(spine, color)
                 if ray1 is not None:
@@ -346,7 +363,7 @@ class Eyes:
             p = orig + ((nz + 0.007 - orig[2]) / (d[2] if abs(d[2]) > 1e-5 else -1.0)) * d
             return np.array([float(np.clip(p[0], x_lo, x_hi)), float(np.clip(p[1], y_lo, y_hi)), nz])
         o1, d1 = ray1; o2, d2 = ray2
-        is_std_cube = bool(color in ("red", "blue", "yellow") and nz <= 0.025)
+        is_std_cube = bool(color in CUBE_COLORS and nz <= 0.025)
         z_lo, z_hi = (0.018, 0.036) if is_std_cube else ((0.016, 0.105) if nz <= 0.025 else (max(0.015, nz - 0.020), min(0.140, nz + 0.040)))
         n_grid = 10 if is_std_cube else 18
         best_z, best_gap = nz + 0.007, 1e9

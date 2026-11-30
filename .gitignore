@@ -22,5 +22,7 @@ artifacts/viewer_sim_priors.json
 artifacts/trajectories/
 artifacts/turn0_packets/
 artifacts/tier2_priors/
+artifacts/*_priors.json
+MUJOCO_LOG.TXT
 .libero-venv
 .libero-venv/

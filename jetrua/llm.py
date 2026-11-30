@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import os
 import urllib.parse
@@ -18,7 +19,7 @@ PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "openai": ("gpt-4.1", "https://api.openai.com/v1/chat/completions"),
     "gemini": ("gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta/models"),
     "local": ("qwen2.5:3b", "http://localhost:11434/v1/chat/completions"),
-    "ultra": ("gemini-2.5-flash", "gemini-cli://stream-json"),
+    "ultra": ("gemini-2.5-flash", "agy://stream-json"),
 }
 
 CANONICAL_HOSTS: dict[str, frozenset[str]] = {
@@ -26,8 +27,22 @@ CANONICAL_HOSTS: dict[str, frozenset[str]] = {
     "openrouter": frozenset({"openrouter.ai"}),
     "openai": frozenset({"api.openai.com"}),
     "gemini": frozenset({"generativelanguage.googleapis.com"}),
-    "local": frozenset({"localhost", "127.0.0.1", "::1"}),
 }
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_trusted_local_host(host: str) -> bool:
+    """Allow http:// on loopback, RFC1918 LAN, Tailscale CGNAT (100.64/10), Docker, and mDNS/Tailnet names."""
+    h = host.strip("[]").lower()
+    if h in {"localhost", "host.docker.internal", "gateway.docker.internal"} or h.endswith(
+        (".local", ".lan", ".internal", ".home.arpa", ".ts.net")
+    ):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return bool(ip.is_loopback or ip.is_private or ip.is_link_local or (ip.version == 4 and ip in _CGNAT_NET))
+    except ValueError:
+        return False
 
 
 def validate_endpoint_url(provider: str, url: str) -> str:
@@ -41,8 +56,8 @@ def validate_endpoint_url(provider: str, url: str) -> str:
     elif provider == "local":
         if parsed.scheme not in ("http", "https") or not host:
             raise ValueError(f"Invalid local LLM endpoint URL: {url}")
-        if host not in CANONICAL_HOSTS["local"] and parsed.scheme != "https":
-            raise ValueError(f"Remote custom LLM endpoint must use https:// (got {url})")
+        if parsed.scheme != "https" and not _is_trusted_local_host(host):
+            raise ValueError(f"Public remote custom LLM endpoint must use https:// (got {url})")
     return url
 
 
@@ -93,10 +108,13 @@ def connect(paste: str, model: str | None = None, env_path: Path = ENV_PATH) -> 
     os.environ["JETRUA_BASE_URL"] = base_url
     if prov == "gemini":
         os.environ["GEMINI_API_KEY"] = key
+        os.environ["JETRUA_API_KEY"] = key
+    elif prov == "ultra":
+        os.environ.pop("GEMINI_API_KEY", None)
+        os.environ.pop("JETRUA_API_KEY", None)
     else:
         os.environ.pop("GEMINI_API_KEY", None)
-        if prov != "ultra":
-            os.environ["JETRUA_API_KEY"] = key
+        os.environ["JETRUA_API_KEY"] = key
     os.environ["REFLEX_ROBOT_MODEL"] = mdl
     os.environ["REFLEX_VLM_MODE"] = "live"
 
@@ -161,7 +179,7 @@ def call_configured_llm(
         with urllib.request.urlopen(req, timeout=12.0) as r:
             res = json.loads(r.read().decode())
         txt = res["candidates"][0]["content"]["parts"][0]["text"]
-        tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 680) or 680)
+        tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 0) or 0)
         return txt, tok, {"provider": prov, "model": mdl, "source": "gemini-api"}
 
     if prov == "anthropic":
@@ -187,7 +205,7 @@ def call_configured_llm(
     if b64:
         msg_parts.insert(0, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
     headers = {"Content-Type": "application/json"}
-    if prov in ("openai", "openrouter") or (prov == "local" and key not in ("local", "ollama") and not key.startswith(("AIza", "sk-ant-"))):
+    if prov in ("openai", "openrouter") or (prov == "local" and key not in ("local", "ollama") and not key.startswith(("AIza", "sk-ant-", "sk-or-", "sk-proj-"))):
         headers["Authorization"] = f"Bearer {key}"
     body = json.dumps({
         "model": mdl, "temperature": 0.0, "max_tokens": 512,
@@ -197,5 +215,6 @@ def call_configured_llm(
     with urllib.request.urlopen(req, timeout=15.0) as r:
         res = json.loads(r.read().decode())
     txt = res["choices"][0]["message"]["content"]
-    tok = int(res.get("usage", {}).get("total_tokens", 680) or 680)
+    u = res.get("usage") or {}
+    tok = int(u.get("total_tokens") or (int(u.get("prompt_tokens", 0) or 0) + int(u.get("completion_tokens", 0) or 0)))
     return txt, tok, {"provider": prov, "model": mdl, "source": f"{prov}-api"}

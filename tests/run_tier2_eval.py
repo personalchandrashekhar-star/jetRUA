@@ -282,7 +282,8 @@ def run_tier2(use_bridge: bool = False, n_rigs: int = 3, live_vlm: bool = True) 
 
     episodes: list[dict[str, Any]] = []
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        workers = 1 if sys.platform == "darwin" else 2
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(_run_rig, r) for r in range(n_rigs)]
             for fut in futures:
                 episodes.extend(fut.result())

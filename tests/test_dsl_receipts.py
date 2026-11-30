@@ -147,3 +147,106 @@ def test_turn0_python_policy_and_turn1_escalation_live_mujoco() -> None:
         assert w90_b is False and abs(yaw_b - (-0.91)) < 1e-4
     finally:
         env.close()
+
+
+def test_redteam_sandbox_escapes_lan_llm_orange_purple_and_bin_keepout() -> None:
+    import urllib.error
+    import urllib.request
+    from jetrua.llm import validate_endpoint_url
+    from jetrua.mock_oracle import mock_neon_plan
+    from jetrua.viewer import start_viewer_server
+
+    # 1. Public attribute escape, attribute write, pow/lshift/mult & comprehension bombs blocked
+    for exploit in (
+        "robo.spine.z_floor_m = -99.0",
+        "x = robo.spine",
+        "x = robo.eyes",
+        "x = robo.ws_lo",
+        "robo = 123",
+        "x = 10 ** 10000000",
+        "x = 1 << 100000",
+        "x = [0] * 100000000",
+    ):
+        with pytest.raises(ValueError):
+            validate_policy_ast(exploit)
+
+    # 2. LAN / Tailscale / Docker local http:// allowed; public http:// & cloud key exfil rejected
+    for ok_url in (
+        "http://192.168.1.42:11434/v1/chat/completions",
+        "http://10.0.0.15:8000/v1/chat/completions",
+        "http://100.92.14.8:11434/v1/chat/completions",
+        "http://dgx.tailnet.ts.net:8000/v1/chat/completions",
+        "http://host.docker.internal:11434/v1/chat/completions",
+    ):
+        assert validate_endpoint_url("local", ok_url) == ok_url
+    with pytest.raises(ValueError):
+        validate_endpoint_url("local", "http://93.184.216.34:11434/v1/chat/completions")
+    with pytest.raises(ValueError):
+        validate_endpoint_url("openai", "https://evil.example.com/v1/chat/completions")
+
+    # 3. Comprehension CPU bomb bounded by _guard_iter + bin_wall RGB keepout + orange/purple cubes
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        obs = env.reset(seed=0)
+        spine = Spine(env)
+        t0 = time.perf_counter()
+        res_comp = execute_policy_code("a = [x + y for x in range(30) for y in range(30)]", spine, max_ops=40)
+        assert time.perf_counter() - t0 < 0.5
+        assert res_comp["escalated"] is True and "max_ops_exceeded" in res_comp["escalate_reason"]
+
+        # Runtime pow/mult bombs via variables also caught cleanly
+        res_pow = execute_policy_code("e = 5000\nx = 10 ** e", spine)
+        assert res_pow["escalated"] is True and "pow_exponent_exceeded" in res_pow["escalate_reason"]
+
+        # Camera-observed bin walls block low horizontal collisions when not picking the bin
+        cid = env.top_cam_id
+        eyes = Eyes({**env.nominal_cameras(), "top_pos": env.data.cam_xpos[cid].copy(), "top_rot": env.data.cam_xmat[cid].reshape(3, 3)})
+        obbs = eyes.extract_top_obbs(obs["top_rgb"])
+        bin_obb = next(o for o in obbs if o["kind"] == "bin")
+        spine.set_obstacle_obbs(obbs, active_target="red")
+        rim_xy = bin_obb["rim_xyz"][:2]
+        rec_wall = spine.move_pose([rim_xy[0], rim_xy[1], 0.018])
+        assert rec_wall["ok"] is False and rec_wall["collision"] == "collision:bin_wall"
+        spine.set_obstacle_obbs(None)
+
+        # Recolor red -> orange and blue -> purple in MuJoCo and verify Eyes + mock_neon_plan + Spine stack
+        env.task = "so101_stack_cubes"
+        obs = env.reset(seed=2)
+        env.model.mat("red_cube_mat").rgba[:] = [1.0, 0.42, 0.04, 1.0]     # orange
+        env.model.mat("blue_cube_mat").rgba[:] = [0.68, 0.18, 0.88, 1.0]   # purple
+        obs = env.observe()
+        eyes_op = Eyes({**env.nominal_cameras(), "top_pos": env.data.cam_xpos[cid].copy(), "top_rot": env.data.cam_xmat[cid].reshape(3, 3)})
+        obbs_op = eyes_op.extract_top_obbs(obs["top_rgb"])
+        cols_seen = {o["color"] for o in obbs_op if o["kind"] == "cube"}
+        assert "orange" in cols_seen and "purple" in cols_seen
+        _, oj_op = eyes_op.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs_op)
+        dag_op = mock_neon_plan("stack orange cube on top of purple cube", oj_op)
+        assert dag_op["steps"][0]["target"] == "orange" and dag_op["steps"][1]["align_target"] == "purple"
+    finally:
+        env.close()
+
+    # 4. Viewer blocks cross-origin CSRF POSTs and arbitrary filesystem paths on /api/robot
+    srv, rt, url = start_viewer_server(port=0, probe_hw=False)
+    try:
+        evil_req = urllib.request.Request(
+            url + "/api/prompt",
+            data=b'{"prompt":"so101_pick_place"}',
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(evil_req, timeout=4.0)
+        assert exc_info.value.code == 403
+
+        arb_req = urllib.request.Request(
+            url + "/api/robot",
+            data=b'{"robot":"/etc/passwd.urdf"}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_arb:
+            urllib.request.urlopen(arb_req, timeout=4.0)
+        assert exc_arb.value.code == 400
+    finally:
+        srv.shutdown()
+        rt.close()

@@ -17,13 +17,13 @@ def is_noop_instruction(text: str) -> bool:
 
 def _ordered_colors(text: str) -> list[str]:
     low = text.lower()
-    found = [(low.find(c), c) for c in ("red", "blue", "yellow", "green") if c in low]
+    found = [(low.find(c), c) for c in ("red", "orange", "yellow", "blue", "purple", "green") if c in low]
     return [c for _, c in sorted(found)]
 
 
 def _wants_midair_hold(low: str) -> bool:
-    return any(p in low for p in ("hold", "mid air", "mid-air", "midair", "in the air", "keep up")) and not any(
-        p in low for p in ("place", "drop", "put it in", "into the")
+    return any(p in low for p in ("hold", "lift", "mid air", "mid-air", "midair", "in the air", "keep up")) and not any(
+        p in low for p in ("place", "drop", "put", "into", "in the", "bin", "tray")
     )
 
 
@@ -77,7 +77,7 @@ def mock_neon_plan(task: str, obb_json: str, priors: dict[str, Any] | None = Non
             "blue" if (cube_cols == ["blue"] and "blue" in cubes and "red" in cubes) else ("red" if "red" in cubes else next(iter(cubes)))
         )
         base_c = cube_cols[1] if (len(cube_cols) >= 2 and cube_cols[1] in cubes and cube_cols[1] != top_c) else next(
-            (c for c in ("blue", "red", "yellow") if c in cubes and c != top_c), top_c
+            (c for c in ("blue", "red", "yellow", "orange", "purple") if c in cubes and c != top_c), top_c
         )
         top_o, base_o = cubes[top_c], cubes[base_c]
         steps = [

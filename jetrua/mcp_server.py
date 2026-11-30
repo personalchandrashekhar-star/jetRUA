@@ -4,6 +4,7 @@ from __future__ import annotations
 import gc
 import json
 import sys
+import time
 from typing import Any
 
 import mink
@@ -32,21 +33,14 @@ TOOLS = [
      "annotations": _ann(True, idem=False), "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "task": {"type": "string"}, "seed": {"type": "integer"}}}},
     {"name": "jetrua_dryrun_12ms", "description": "Run dual-MjData d_sandbox IK + tabletop collision preflight check for [x,y,z].",
      "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}, "seed": {"type": "integer"}}, "required": ["xyz"]}},
-    {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, reBot, YAM, or custom USD/MJCF.",
+    {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, reBot, YAM, or custom USD/URDF/MJCF.",
      "annotations": _ann(False, destr=True, idem=False, ow=True),
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "instruction": {"type": "string"}, "seed": {"type": "integer"}}, "required": ["robot"]}},
 ]
 
 
-_STATE: dict[str, Any] = {}
-
-
 def close_state() -> None:
-    """Release any cached environments or harnesses held by the MCP server."""
-    for key in list(_STATE):
-        obj = _STATE.pop(key)
-        if hasattr(obj, "close"):
-            obj.close()
+    """Release any cached resources and trim native heap."""
     _trim_ram()
 
 
@@ -105,7 +99,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                             ren.close()
                         ws = ((0.08, 0.36), (-0.22, 0.22))
                     cid = m.camera(spec["top_cam"]).id
-                    obbs = Eyes({"width": w, "height": h, "top_pos": d.cam_xpos[cid], "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=ws).extract_top_obbs(top_rgb)
+                    obbs = Eyes({"width": w, "height": h, "top_pos": d.cam_xpos[cid], "top_rot": d.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=ws).extract_top_obbs(top_rgb)
                     payload = {"robot": spec["kind"], "obbs": obbs}
                 finally:
                     if "env" in spec and hasattr(spec["env"], "close"):
@@ -132,6 +126,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
             else:
                 spec = load_robot_spec(robot)
                 try:
+                    t_dr0 = time.perf_counter()
                     m = spec["model"]
                     d_sb = mujoco.MjData(m)
                     if spec["kind"] == "rebot":
@@ -139,6 +134,8 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                     else:
                         mujoco.mj_resetData(m, d_sb)
                     mujoco.mj_forward(m, d_sb)
+                    free_qadr = [int(m.jnt_qposadr[j]) for j in range(m.njnt) if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
+                    init_xy = {qa: d_sb.qpos[qa : qa + 2].copy() for qa in free_qadr}
                     xyz = np.asarray(args["xyz"], dtype=np.float64)
                     tcp_site, arm_jnts = spec["tcp_site"], spec["arm_joints"]
                     sid = m.site(tcp_site).id
@@ -162,6 +159,10 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                         if float(np.linalg.norm(cfg.data.site_xpos[sid] - xyz)) < 0.0015:
                             break
                     d_sb.qpos[:] = cfg.q
+                    for n in arm_jnts:
+                        aid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n)
+                        if aid >= 0:
+                            d_sb.ctrl[aid] = cfg.q[m.joint(n).qposadr[0]]
                     mujoco.mj_forward(m, d_sb)
                     err = float(np.linalg.norm(d_sb.site_xpos[sid] - xyz))
                     arm_bids = {int(m.jnt_bodyid[m.joint(n).id]) for n in arm_jnts}
@@ -172,10 +173,15 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                         for c in d_sb.contact[: d_sb.ncon]
                     ) if table_bid >= 0 else False
                     safe_table = bool(not table_hit and d_sb.site_xpos[sid][2] >= 0.005)
+                    mujoco.mj_step(m, d_sb, nstep=6)
+                    finite = bool(np.all(np.isfinite(d_sb.qpos)))
+                    max_disturb_m = max((float(np.linalg.norm(d_sb.qpos[qa : qa + 2] - xy0)) for qa, xy0 in init_xy.items()), default=0.0) if finite else 9.99
+                    wall_ms = round((time.perf_counter() - t_dr0) * 1000.0, 2)
                     payload = {
-                        "robot": spec["kind"], "reachable": bool(safe_table and err < 0.015),
-                        "safe_above_table": safe_table, "collision": "table_contact" if table_hit else None,
-                        "ik_err_mm": round(err * 1000.0, 2), "safe": safe_table,
+                        "robot": spec["kind"], "reachable": bool(safe_table and finite and max_disturb_m < 0.05 and err < 0.015),
+                        "safe_above_table": safe_table, "collision": "table_contact" if table_hit else ("z_floor" if not safe_table else None),
+                        "ik_err_mm": round(err * 1000.0, 2), "safe": bool(safe_table and finite and max_disturb_m < 0.05),
+                        "wall_ms": wall_ms, "max_disturb_m": round(max_disturb_m, 4),
                     }
                 finally:
                     if "env" in spec and hasattr(spec["env"], "close"):

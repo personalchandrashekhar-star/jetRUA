@@ -89,11 +89,13 @@ class SO101BenchEnv:
     def _hide_body(self, name: str, free: bool = True) -> None:
         bid = self.model.body(name).id
         if free:
-            qa = int(self.model.jnt_qposadr[self.model.body_jntadr[bid]])
-            self.data.qpos[qa : qa + 3] = np.array([-2.0, -2.0, 0.02])
+            j = int(self.model.body_jntadr[bid])
+            qa, va = int(self.model.jnt_qposadr[j]), int(self.model.jnt_dofadr[j])
+            self.data.qpos[qa : qa + 3] = np.array([-3.0 - 0.8 * bid, -3.0, -0.5])
             self.data.qpos[qa + 3 : qa + 7] = np.array([1.0, 0.0, 0.0, 0.0])
+            self.data.qvel[va : va + 6] = 0.0
         else:
-            self.model.body_pos[bid] = np.array([-2.0, -2.0, -1.0])
+            self.model.body_pos[bid] = np.array([-3.0 - 0.8 * bid, -3.0, -1.0])
 
     def _set_free_pose(self, name: str, xy: np.ndarray, yaw: float, z: float = 0.0175) -> None:
         qa = int(self.model.jnt_qposadr[self.model.body_jntadr[self.model.body(name).id]])

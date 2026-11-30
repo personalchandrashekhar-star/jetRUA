@@ -81,17 +81,17 @@ def build_hero() -> Path:
     draw = ImageDraw.Draw(canvas)
     f_h1, f_h2, f_sub, f_sm = _font(28, True), _font(23, True), _font(19), _font(16)
 
-    draw.text((40, 26), "jetRUA  ·  Bimanual Packing vs. Shape Sorting", fill=(17, 24, 39), font=f_h1)
-    right_lbl = "Native Bimanual YAM  ·  19.6× faster than REPL RUA"
+    draw.text((40, 26), "jetRUA  ·  Bimanual Packing & Shape Sorting", fill=(17, 24, 39), font=f_h1)
+    right_lbl = "Native Bimanual YAM  ·  RGB-Only  ·  0 MB Runtime VRAM"
     rw = draw.textlength(right_lbl, font=f_sub)
     draw.text((W - 40 - rw, 34), right_lbl, fill=(107, 114, 128), font=f_sub)
     draw.line([(40, 74), (W - 40, 74)], fill=(229, 231, 235), width=2)
 
     panels = [
-        (40, "Packing", "3 boxes · 1 Turn-0 instruction · 50 Hz servo", "Est. API cost: $0.0018",
-         pack_main, "00:14 / 00:14", "jetRUA plans layout, dry-runs 12ms & packs", pack_lw, pack_rw),
-        (920, "Shape sorting", "4 shapes · 2-height wrist parallax · Δxy +1.2mm", "Est. API cost: $0.0021",
-         sort_main, "00:16 / 00:16", "Step 4/4 · Canary calibrated · 0 mid-ep calls", sort_lw, sort_rw),
+        (40, "Packing", "Dual 6-DoF arms · 1 Turn-0 call · 50 Hz mink QP IK", "10 / 10 seeds",
+         pack_main, "5.1s sim motion", "top_cam + dual wrist cams · zero depth sensor", pack_lw, pack_rw),
+        (920, "Shape sorting", "Concave L-block + bar · wrist-cam centering", "9 / 10 seeds",
+         sort_main, "5.2s sim motion", "95.0% overall (19/20) · 100% CPU runtime", sort_lw, sort_rw),
     ]
     for x0, title, sub, cost, main_img, t_lbl, cap_r, lw_img, rw_img in panels:
         draw.text((x0, 92), title, fill=(17, 24, 39), font=f_h2)
