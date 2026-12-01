@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from reflex import (
+from jetrua import (
     Eyes,
     SO101BenchEnv,
     Spine,
@@ -141,7 +141,7 @@ def test_turn0_python_policy_and_turn1_escalation_live_mujoco() -> None:
         assert replan_count[0] == 1 and res3["escalated"] is True and res3["escalate_reason"] == "still_stuck"
 
         # Verify RoboProxy._resolve_target preserves wrap_mod90=False from elongated non-cube OBBs
-        from reflex.dsl import RoboProxy
+        from jetrua.dsl import RoboProxy
         proxy = RoboProxy(spine, eyes=eyes)
         _, yaw_b, _, _, w90_b = proxy._resolve_target({"kind": "object", "color": "object", "xyz": [0.22, -0.04, 0.018], "yaw": -0.91, "wrap_mod90": False}, for_pick=True)
         assert w90_b is False and abs(yaw_b - (-0.91)) < 1e-4
@@ -153,7 +153,7 @@ def test_redteam_sandbox_escapes_lan_llm_orange_purple_and_bin_keepout() -> None
     import urllib.error
     import urllib.request
     from jetrua.llm import validate_endpoint_url
-    from jetrua.mock_oracle import mock_neon_plan
+    from jetrua.brain import mock_neon_plan
     from jetrua.viewer import start_viewer_server
 
     # 1. Public attribute escape, attribute write, pow/lshift/mult & comprehension bombs blocked
@@ -255,7 +255,7 @@ def test_redteam_sandbox_escapes_lan_llm_orange_purple_and_bin_keepout() -> None
 def test_lightweight_parallel_rollout_grabcut_webp_and_joint_sag_priors(tmp_path: Path) -> None:
     import cv2
     from jetrua.llm import connect
-    from reflex.brain import Brain
+    from jetrua.brain import Brain
 
     # 1. Parallel CPU mujoco.rollout 16-angle push screening + 0 privileged state leak
     env = SO101BenchEnv("so101_sort_two", width=320, height=240)
@@ -357,8 +357,8 @@ def test_redteam_rim_grasp_open_air_held_volumetric_bin_and_str_bombs() -> None:
 
 def test_50hz_mid_motion_pursuit_drop_tug_and_lerobot_skill_bridge() -> None:
     import mujoco
-    from jetrua.mock_oracle import mock_neon_plan
-    from jetrua.universal import Harness
+    from jetrua.brain import mock_neon_plan
+    from jetrua.robots import Harness
 
     env = SO101BenchEnv("so101_pick_place", width=320, height=240)
     try:

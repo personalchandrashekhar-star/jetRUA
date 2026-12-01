@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from reflex.brain import Brain, parse_and_clamp_dag
+from jetrua.brain import Brain, parse_and_clamp_dag
 
 
 def test_malformed_json_recovery_and_clamp() -> None:

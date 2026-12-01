@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 import jetrua
 from jetrua.llm import connect, detect_provider, validate_endpoint_url
 from jetrua.mcp_server import close_state, handle_rpc
-from jetrua.universal import ROBOT_SPECS, RebotArena, load_robot_spec
+from jetrua.robots import ROBOT_SPECS, RebotArena, load_robot_spec
 
 
 def test_one_paste_llm_autodetect(tmp_path: Path) -> None:
@@ -63,22 +63,6 @@ def test_mcp_stdio_rpc_roundtrip() -> None:
     close_state()
 
 
-def test_bimanual_yam_packing_and_sorting() -> None:
-    h = jetrua.Harness.from_robot("bimanual_yam")
-    try:
-        r_pack0 = h.run("pack the boxes into the bin", seed=0)
-        r_pack7 = h.run("pack the boxes into the bin", seed=7)
-        r_sort = h.run("sort shapes into the board", seed=1)
-        assert r_pack0.success is True and r_pack0.robot == "bimanual_yam" and r_pack0.task == "packing"
-        assert r_pack7.success is True and r_pack7.robot == "bimanual_yam" and r_pack7.task == "packing"
-        assert r_sort.success is True and r_sort.task == "shape_sorting"
-        obs = h.backend["env"].observe()
-        assert obs["persp_cam"].shape == (480, 640, 3)
-        assert obs["left_wrist_cam"].shape == (480, 640, 3) and obs["right_wrist_cam"].shape == (480, 640, 3)
-    finally:
-        h.close()
-
-
 def test_rebot_b601_pick_and_place() -> None:
     assert "rebot" in ROBOT_SPECS
     h = jetrua.Harness.from_robot("rebot")
@@ -99,7 +83,7 @@ def test_rebot_b601_pick_and_place() -> None:
 def test_openusd_and_lerobot_adapters(tmp_path: Path) -> None:
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
-    # 1. Real binary .usdc OpenUSD stage creation + pxr traversal + closed-loop mink pick/lift
+    # 1. Real binary .usdc OpenUSD stage creation + pxr traversal + closed-loop DLS IK pick/lift
     usdc_file = tmp_path / "arm_robot.usdc"
     stage = Usd.Stage.CreateNew(str(usdc_file))
     UsdGeom.Xform.Define(stage, "/Robot")
@@ -203,7 +187,7 @@ def test_openusd_and_lerobot_adapters(tmp_path: Path) -> None:
 
 
 def test_lerobot_full_arm_physics_pick_place(tmp_path: Path) -> None:
-    from reflex.sim_bench import JOINTS, SO101BenchEnv
+    from jetrua.robots import JOINTS, SO101BenchEnv
 
     class _PhysicsLeRobotHW:
         def __init__(self, env: SO101BenchEnv) -> None:
@@ -377,7 +361,7 @@ def test_redteam_50hz_lerobot_mcp_schema_and_usd_camera_parsing(tmp_path: Path) 
         '    }\n'
         '}\n'
     )
-    from jetrua.universal import load_robot_spec
+    from jetrua.robots import load_robot_spec
     spec_u = load_robot_spec(usda_cam)
     m_u = spec_u["model"]
     assert spec_u["top_cam"] == "my_top_cam"
@@ -386,8 +370,15 @@ def test_redteam_50hz_lerobot_mcp_schema_and_usd_camera_parsing(tmp_path: Path) 
 
 def test_universal_robo_policy_all_embodiments_lerobot_grasp_and_mcp_annotations(tmp_path: Path) -> None:
     import ast
+    import tomllib
     from jetrua.mcp_server import TOOLS
-    from jetrua.universal import BimanualYAMArena, RebotArena
+    from jetrua.robots import RebotArena
+
+    # 0. Keep core install minimal: 3 prebuilt cross-platform wheels only
+    core_deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
+    dep_names = {d.split(">=")[0].split("<")[0].split("[")[0].strip().lower() for d in core_deps}
+    assert dep_names == {"mujoco", "numpy", "opencv-python-headless"}
+    assert not any(bad in dep_names for bad in ("mink", "scipy", "psutil", "pywebview"))
 
     # 1. MCP TOOLS declare all 4 boolean annotations as explicit AST dict literals
     mcp_src = (ROOT / "jetrua" / "mcp_server.py").read_text()
@@ -399,7 +390,7 @@ def test_universal_robo_policy_all_embodiments_lerobot_grasp_and_mcp_annotations
         ann = tool_dict["annotations"]
         assert set(ann) == req_hints and all(type(v) is bool for v in ann.values())
 
-    # 2. Universal `robo.pose` policy executes across RebotArena, BimanualYAMArena, OpenUSD, and SO-101 without touching cubes
+    # 2. Universal `robo.pose` policy executes across RebotArena, OpenUSD, and SO-101 without touching cubes
     hover_dag = {"task": "hover_only", "code": "robo.pose([0.25, 0.0, 0.15])", "steps": []}
 
     rb = RebotArena(width=320, height=240)
@@ -412,19 +403,6 @@ def test_universal_robo_policy_all_embodiments_lerobot_grasp_and_mcp_annotations
         assert float(np.linalg.norm(rb.data.xpos[rb.model.body("cube_red").id] - pr0)) < 0.005
     finally:
         rb.close()
-
-    ym = BimanualYAMArena(width=320, height=240)
-    try:
-        ym.reset(seed=0)
-        pb0 = ym.data.xpos[ym.model.body("pack_b").id].copy()
-        ok_ym, _, _ = ym.run_closed_loop(do_reset=False, dag=hover_dag)
-        tcp_ym = ym.data.site_xpos[ym.model.site("L_grasp_site").id]
-        assert ok_ym is True and float(np.linalg.norm(tcp_ym - [0.25, 0.0, 0.15])) < 0.015
-        assert float(np.linalg.norm(ym.data.xpos[ym.model.body("pack_b").id] - pb0)) < 0.005
-        ok_step, _, _ = ym.run_closed_loop(do_reset=True, dag={"task": "hover_step", "steps": [{"op": "move", "xyz": [0.22, 0.06, 0.14]}]})
-        assert ok_step is True
-    finally:
-        ym.close()
 
     usda_6 = tmp_path / "hover6.usda"
     usda_6.write_text(

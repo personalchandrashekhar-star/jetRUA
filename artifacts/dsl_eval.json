@@ -10,8 +10,8 @@
   "mean_tokens": 4476.2,
   "mean_vlm_wall_s": 28.738,
   "mean_sim_motion_s": 13.02,
-  "cross_embodiment_passed": 3,
-  "cross_embodiment_total": 3,
+  "cross_embodiment_passed": 2,
+  "cross_embodiment_total": 2,
   "cross_embodiment": [
     {
       "robot": "rebot",
@@ -19,14 +19,6 @@
       "success": true,
       "sim_motion_s": 6.66,
       "details": "red=[0.42, 0.003, 0.024] blue=[0.3, 0.079, 0.02] code_exec ok=True tcp=[0.416, 0.001, 0.126] dz=0.004 dxy=0.147"
-    },
-    {
-      "robot": "bimanual_yam",
-      "vlm_calls": 0,
-      "success": true,
-      "sim_motion_s": 8.32,
-      "disp_m": 0.1347,
-      "details": "code_exec ok=True tcp=[0.2, 0.029, 0.159] dz=0.006 dxy=0.135"
     },
     {
       "robot": "custom:usda_mesh",

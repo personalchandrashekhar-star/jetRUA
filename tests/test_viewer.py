@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from jetrua.viewer import _crop_16x9_resize, start_viewer_server
-from reflex.brain import Brain, parse_and_clamp_dag
+from jetrua.brain import Brain, parse_and_clamp_dag
 import numpy as np
 
 

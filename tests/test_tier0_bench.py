@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from reflex.eyes import Eyes
-from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
-from reflex.spine import Spine
-from jetrua.mock_oracle import mock_neon_plan
+from jetrua.brain import mock_neon_plan
+from jetrua.eyes import Eyes
+from jetrua.robots import SO101BenchEnv, TASKS, query_memory_mb
+from jetrua.spine import Spine
 
 
 def _worker(pairs: list[tuple[str, int]]) -> list[dict]:

@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 import jetrua
-from reflex import Eyes, SO101BenchEnv, Spine, parse_and_clamp_dag
+from jetrua import Eyes, SO101BenchEnv, Spine, parse_and_clamp_dag
 
 
 def test_open_vocab_box2d_and_color_agnostic_wrist() -> None:
@@ -131,7 +131,7 @@ def test_lerobot_dry_run_sends_zero_hw_actions() -> None:
 
 
 def test_red_vs_blue_color_disambiguation_and_hd_scaling() -> None:
-    from jetrua.mock_oracle import mock_neon_plan
+    from jetrua.brain import mock_neon_plan
 
     env = SO101BenchEnv("so101_stack_cubes", width=640, height=360)
     try:
@@ -159,7 +159,7 @@ def test_red_vs_blue_color_disambiguation_and_hd_scaling() -> None:
 
 def test_unstitched_turn0_unseen_foreground_and_selective_rebot() -> None:
     import os
-    from jetrua.mock_oracle import mock_neon_plan
+    from jetrua.brain import mock_neon_plan
 
     prev = os.environ.get("REFLEX_VLM_MODE")
     os.environ["REFLEX_VLM_MODE"] = "mock"
@@ -215,8 +215,9 @@ def test_unstitched_turn0_unseen_foreground_and_selective_rebot() -> None:
 def test_non_cube_physics_rotated_bar_tall_cylinder_and_concave_lblock() -> None:
     """Prove end-to-end RGB-only grasping in MuJoCo on 3 non-cube, non-HSV objects (bar, tall cylinder, L-block)."""
     import mujoco
-    from jetrua.mock_oracle import mock_neon_plan
-    from reflex.sim_bench import ASSETS_DIR, HOME_DEG, JOINTS
+    from jetrua.brain import mock_neon_plan
+    from jetrua.robots import ASSETS_DIR, JOINTS
+    from jetrua.spine import HOME_DEG
 
     def _run_custom_shape(shape: str) -> tuple[bool, float]:
         scene = mujoco.MjSpec.from_file(str(ASSETS_DIR / "tabletop.xml"))
@@ -292,9 +293,10 @@ def test_non_cube_physics_rotated_bar_tall_cylinder_and_concave_lblock() -> None
 def test_pick_up_green_tray_and_hold_mid_air_ignores_dark_block() -> None:
     """Exact reproduction of user test: 'pick up green tray and hold mid air' must lift the green tray by its rim and never touch the dark block."""
     import mujoco
-    from jetrua.mock_oracle import mock_neon_plan
-    from reflex import parse_and_clamp_dag
-    from reflex.sim_bench import ASSETS_DIR, HOME_DEG, JOINTS
+    from jetrua.brain import mock_neon_plan
+    from jetrua import parse_and_clamp_dag
+    from jetrua.robots import ASSETS_DIR, JOINTS
+    from jetrua.spine import HOME_DEG
 
     scene = mujoco.MjSpec.from_file(str(ASSETS_DIR / "tabletop.xml"))
     arm = mujoco.MjSpec.from_file(str(ASSETS_DIR / "so101.xml"))

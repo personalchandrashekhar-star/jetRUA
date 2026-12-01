@@ -21,10 +21,10 @@ import cv2
 import mujoco
 import numpy as np
 
+import webbrowser
+
 import jetrua
-from jetrua.mock_oracle import is_noop_instruction, mock_neon_plan
-from jetrua.universal import BimanualYAMArena, RebotArena, _run_custom_mujoco, _vlm_calls, _want_webp, load_robot_spec
-from reflex import Brain, Eyes, SO101BenchEnv, Spine
+from jetrua.robots import Harness
 
 ROOT = Path(__file__).resolve().parent.parent
 TRAJ_DIR = ROOT / "artifacts" / "trajectories"
@@ -67,7 +67,7 @@ class ViewerRuntime:
         self.probe_hw = probe_hw
         self.max_cams = max_cams
         self.sim_robot = str(robot or "so101").strip() or "so101"
-        self._allowed_robots = {"so101", "rebot", "bimanual_yam", self.sim_robot}
+        self._allowed_robots = {"so101", "rebot", self.sim_robot}
         self._stop = False
 
         # Camera state: id -> {"label": str, "enabled": bool, "healthy": bool, "last_ts": float, "cap": Any}
@@ -278,8 +278,10 @@ class ViewerRuntime:
             if self.busy:
                 return {"ok": False, "error": "Execution already in progress"}
             name = str(robot or "so101").strip() or "so101"
-            if name not in self._allowed_robots:
-                return {"ok": False, "error": f"Robot '{name}' not in allowed viewer presets (pass --robot PATH at startup for custom files)"}
+            p = Path(name).expanduser()
+            is_dropin = p.suffix.lower() in (".xml", ".urdf", ".usd", ".usda", ".usdc") and p.is_file()
+            if name not in self._allowed_robots and not is_dropin:
+                return {"ok": False, "error": f"Robot '{name}' not in allowed presets (so101, rebot, or local .usd/.urdf/.xml file)"}
             self.sim_robot = name
             self._log(f"Switched sim robot to {name}")
             return {**self.state(), "ok": True}
@@ -347,184 +349,76 @@ class ViewerRuntime:
         self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2BGR), 640, 360)
 
     def _execute_sim(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str]:
-        low = prompt.lower()
-        low_rob = self.sim_robot.lower()
-        if low_rob in ("rebot", "rebot_b601", "rebot_devarm"):
-            env = RebotArena(width=320, height=240)
-            try:
-                obs = env.reset(seed=int(time.time()) % 100)
-                self._update_sim_frames_rgb(obs["top_cam"], obs["wrist_cam"])
-                cid = env.model.camera("top_cam").id
-                br = Brain(priors_path=ROOT / "artifacts" / "rebot_priors.json")
-                eyes = Eyes(
-                    {"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0},
-                    workspace_bounds=((0.10, 0.55), (-0.30, 0.30)),
-                )
-                obbs = eyes.extract_top_obbs(obs["top_cam"])
-                jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["wrist_cam"], obbs)
-                dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)))
-                eyes.resolve_step_boxes(dag, obbs)
-                if is_noop_instruction(prompt):
-                    return False, "noop_instruction"
-                explicit = tuple(c for c in ("red", "blue") if c in low)
-                from_dag = tuple(dict.fromkeys(str(s.get("target")) for s in dag.get("steps", []) if s.get("op") == "pick" and s.get("target") in ("red", "blue")))
-                targets = explicit if 0 < len(explicit) < 2 else (from_dag if (from_dag and _vlm_calls(br) > 0) else ("red", "blue"))
-                self._log(f"Turn-0 plan (rebot): steps={len(dag.get('steps', []))} targets={targets}")
-                stride, sid = [0], env.model.site("grasp_site").id
+        h = Harness.from_robot(self.sim_robot)
+        spec = h.backend if isinstance(h.backend, dict) else {}
+        env_obj = spec.get("env")
+        m = spec.get("model") or getattr(env_obj, "model", None)
+        ren = mujoco.Renderer(m, 240, 320) if (m is not None and env_obj is None) else None
+        arm_jnts = list(spec.get("arm_joints") or [])
+        qadr = [m.joint(n).qposadr[0] for n in arm_jnts] if (m is not None and arm_jnts) else []
+        tcp_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, spec.get("tcp_site") or "") if m is not None else -1
+        top_cam = spec.get("top_cam") or "top_cam"
+        wrist_cam = spec.get("wrist_cam") or "wrist_cam"
+        stride = [0]
 
-                def _traced_rebot(ctrl: np.ndarray) -> None:
-                    if not self.busy:
-                        raise RuntimeError("Stopped by user")
-                    env.step_ctrl(ctrl)
-                    stride[0] += 1
-                    if stride[0] % 4 == 0:
-                        steps_rec.append({
-                            "t_s": round(time.perf_counter() - t0, 4),
-                            "q_deg": [round(float(v), 2) for v in np.rad2deg(env.data.qpos[14:20])],
-                            "tcp_xyz": [round(float(v), 4) for v in env.data.site_xpos[sid]],
-                        })
-                    if stride[0] % 20 == 0:
-                        o_now = env.observe()
-                        self._update_sim_frames_rgb(o_now["top_cam"], o_now["wrist_cam"])
+        def _render_pair(mod: mujoco.MjModel, dat: mujoco.MjData, t_cam: str, w_cam: str) -> None:
+            if not self.busy:
+                raise RuntimeError("Stopped by user")
+            if env_obj is not None and hasattr(env_obj, "observe"):
+                o_now = env_obj.observe()
+                top_rgb = o_now.get(t_cam, o_now.get("top_rgb"))
+                w_rgb = o_now.get(w_cam, o_now.get("wrist_rgb", top_rgb))
+                if top_rgb is not None:
+                    self._update_sim_frames_rgb(top_rgb, w_rgb if w_rgb is not None else top_rgb)
+                return
+            if ren is None:
+                return
+            ren.update_scene(dat, camera=t_cam)
+            top_rgb = ren.render().copy()
+            if w_cam and mujoco.mj_name2id(mod, mujoco.mjtObj.mjOBJ_CAMERA, w_cam) >= 0:
+                ren.update_scene(dat, camera=w_cam)
+                w_rgb = ren.render().copy()
+            else:
+                w_rgb = top_rgb
+            self._update_sim_frames_rgb(top_rgb, w_rgb)
 
-                ok, _, msg = env.run_closed_loop(do_reset=False, step_fn=_traced_rebot, targets=targets, dag=dag)
-                o_end = env.observe()
-                self._update_sim_frames_rgb(o_end["top_cam"], o_end["wrist_cam"])
-                return ok, msg
-            finally:
-                env.close()
+        def _frame_cb(mod: mujoco.MjModel, dat: mujoco.MjData, t_cam: str, w_cam: str) -> None:
+            _render_pair(mod, dat, t_cam, w_cam)
+            if env_obj is None:
+                q_vals = dat.qpos[qadr] if qadr else dat.qpos[: min(6, mod.nq)]
+                rec: dict[str, Any] = {
+                    "t_s": round(time.perf_counter() - t0, 4),
+                    "q_deg": [round(float(v), 2) for v in np.rad2deg(q_vals)],
+                }
+                if tcp_id >= 0:
+                    rec["tcp_xyz"] = [round(float(v), 4) for v in dat.site_xpos[tcp_id]]
+                steps_rec.append(rec)
 
-        if low_rob in ("bimanual_yam", "yam"):
-            task_y = "shape_sorting" if "sort" in low else "packing"
-            env_y = BimanualYAMArena(task=task_y, width=320, height=240)
-            try:
-                obs = env_y.reset(seed=int(time.time()) % 100)
-                self._update_sim_frames_rgb(obs["top_cam"], obs["left_wrist_cam"])
-                cid = env_y.model.camera("top_cam").id
-                br = Brain(priors_path=ROOT / "artifacts" / "bimanual_yam_priors.json")
-                eyes = Eyes({"width": env_y.width, "height": env_y.height, "top_pos": env_y.data.cam_xpos[cid], "top_rot": env_y.data.cam_xmat[cid].reshape(3, 3), "top_quat": env_y.model.cam_quat[cid], "top_fovy": float(env_y.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
-                obbs = eyes.extract_top_obbs(obs["top_cam"])
-                jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs)
-                dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.05, -0.28, 0.005), (0.36, 0.28, 0.28)))
-                eyes.resolve_step_boxes(dag, obbs, top_rgb=obs["top_cam"])
-                if is_noop_instruction(prompt):
-                    return False, "noop_instruction"
-                self._log(f"Turn-0 plan (bimanual_yam): {'code' if dag.get('code') else task_y}")
-                stride, sid = [0], env_y.model.site("L_grasp_site").id
+        def _step_cb(env_s: Any, _cmd: np.ndarray) -> None:
+            if not self.busy:
+                raise RuntimeError("Stopped by user")
+            stride[0] += 1
+            if stride[0] % 4 == 0:
+                dat = env_s.data
+                q_vals = dat.qpos[qadr] if qadr else dat.qpos[: min(6, env_s.model.nq)]
+                rec: dict[str, Any] = {
+                    "t_s": round(time.perf_counter() - t0, 4),
+                    "q_deg": [round(float(v), 2) for v in np.rad2deg(q_vals)],
+                }
+                if tcp_id >= 0:
+                    rec["tcp_xyz"] = [round(float(v), 4) for v in dat.site_xpos[tcp_id]]
+                steps_rec.append(rec)
+            if stride[0] % 24 == 0:
+                _render_pair(env_s.model, env_s.data, top_cam, wrist_cam)
 
-                def _traced_yam(ctrl: np.ndarray) -> None:
-                    if not self.busy:
-                        raise RuntimeError("Stopped by user")
-                    env_y.step_ctrl(ctrl)
-                    stride[0] += 1
-                    if stride[0] % 4 == 0:
-                        steps_rec.append({
-                            "t_s": round(time.perf_counter() - t0, 4),
-                            "q_deg": [round(float(v), 2) for v in np.rad2deg(env_y.data.qpos[:6])],
-                            "tcp_xyz": [round(float(v), 4) for v in env_y.data.site_xpos[sid]],
-                        })
-                    if stride[0] % 20 == 0:
-                        o_now = env_y.observe()
-                        self._update_sim_frames_rgb(o_now["top_cam"], o_now["left_wrist_cam"])
-
-                ok, _, msg = env_y.run_closed_loop(task=task_y, do_reset=False, step_fn=_traced_yam, dag=dag, prompt=prompt)
-                o_end = env_y.observe()
-                self._update_sim_frames_rgb(o_end["top_cam"], o_end["left_wrist_cam"])
-                return ok, msg
-            finally:
-                env_y.close()
-
-        if low_rob not in ("so101", "so101_pick_place"):
-            spec = load_robot_spec(self.sim_robot)
-            m = spec["model"]
-            ren = mujoco.Renderer(m, 240, 320)
-            tcp_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, spec.get("tcp_site") or "")
-            try:
-                def _frame_cb(mod: mujoco.MjModel, dat: mujoco.MjData, top_cam: str, w_cam: str) -> None:
-                    if not self.busy:
-                        raise RuntimeError("Stopped by user")
-                    ren.update_scene(dat, camera=top_cam)
-                    top_rgb = ren.render().copy()
-                    if w_cam and mujoco.mj_name2id(mod, mujoco.mjtObj.mjOBJ_CAMERA, w_cam) >= 0:
-                        ren.update_scene(dat, camera=w_cam)
-                        w_rgb = ren.render().copy()
-                    else:
-                        w_rgb = top_rgb
-                    self._update_sim_frames_rgb(top_rgb, w_rgb)
-                    rec: dict[str, Any] = {
-                        "t_s": round(time.perf_counter() - t0, 4),
-                        "q_deg": [round(float(v), 2) for v in np.rad2deg(dat.qpos[: min(6, mod.nq)])],
-                    }
-                    if tcp_id >= 0:
-                        rec["tcp_xyz"] = [round(float(v), 4) for v in dat.site_xpos[tcp_id]]
-                    steps_rec.append(rec)
-
-                res = _run_custom_mujoco(spec, prompt, brain=Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json"), frame_cb=_frame_cb)
-                return res.success, res.details
-            finally:
-                ren.close()
-
-        task = prompt if prompt in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep") else (
-            "so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place"
-        )
-        env = SO101BenchEnv(task, width=320, height=240)
         try:
-            obs = env.reset(seed=int(time.time()) % 100)
-            self._update_sim_frames_rgb(obs["top_rgb"], obs["wrist_rgb"])
-            spine = Spine(env)
-            br = Brain(priors_path=ROOT / "artifacts" / "viewer_sim_priors.json")
-            eyes = Eyes(env.nominal_cameras(), priors=br.priors["active"])
-            obbs = eyes.extract_top_obbs(obs["top_rgb"])
-            jpg, oj = eyes.build_turn0_packet(obs["top_rgb"], obs["wrist_rgb"], obbs, use_webp=_want_webp())
-            dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
-            eyes.resolve_step_boxes(dag, obbs, top_rgb=obs["top_rgb"])
-            if _vlm_calls(br) == 0 and not dag.get("steps") and not dag.get("code") and not is_noop_instruction(prompt):
-                dag = mock_neon_plan(prompt, oj, br.priors["active"])
-            self._log(f"Turn-0 plan: {'code' if dag.get('code') else len(dag.get('steps', []))} step(s) for {task}")
-
-            orig_step = env.step_ctrl
-            stride = [0]
-
-            def _traced_step(q_rad: np.ndarray) -> None:
-                if not self.busy:
-                    raise RuntimeError("Stopped by user")
-                orig_step(q_rad)
-                stride[0] += 1
-                if stride[0] % 4 == 0:
-                    p_tcp = env.data.site_xpos[spine.site_id]
-                    steps_rec.append({
-                        "t_s": round(time.perf_counter() - t0, 4),
-                        "q_deg": [round(float(v), 2) for v in np.rad2deg(q_rad[:6])],
-                        "tcp_xyz": [round(float(v), 4) for v in p_tcp],
-                    })
-                if stride[0] % 28 == 0:
-                    o_now = env.observe()
-                    self._update_sim_frames_rgb(o_now["top_rgb"], o_now["wrist_rgb"])
-
-            env.step_ctrl = _traced_step  # type: ignore[method-assign]
-            def _replan(obs_now: dict[str, Any], _misses: int) -> dict[str, Any]:
-                o_now = eyes.extract_top_obbs(obs_now["top_rgb"])
-                j_now, oj_now = eyes.build_turn0_packet(obs_now["top_rgb"], obs_now["wrist_rgb"], o_now)
-                rq = f"{prompt} | retry reason={obs_now.get('escalate_reason', 'miss')} receipts={json.dumps(obs_now.get('receipts', []))}"
-                d2, _, _ = br.compile_dag(rq, j_now, oj_now, oracle_fn=mock_neon_plan)
-                return eyes.resolve_step_boxes(d2, o_now)
-            replan_cb = _replan if (os.environ.get("REFLEX_VLM_MODE") != "mock" and _vlm_calls(br) > 0) else None
-            res = spine.execute_dag(dag, eyes=eyes, priors=br.priors["active"], replan_fn=replan_cb)
-            o_end = env.observe()
-            self._update_sim_frames_rgb(o_end["top_rgb"], o_end["wrist_rgb"])
-            ok, msg = env.check_success()
-            if (
-                not ok
-                and prompt not in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep")
-                and not any(w in low for w in ("pick", "place", "put", "stack", "sort", "sweep", "push", "pull", "grasp", "bin", "tray"))
-                and bool(dag.get("code") or (dag.get("steps") and all(s.get("op") in ("move", "pose", "inspect") for s in dag["steps"])))
-            ):
-                ok = bool(not res.get("escalated") and spine.last_receipt.get("ok", True))
-                msg = f"pose_exec ok={ok} tcp={spine.last_receipt.get('tcp_xyz')}"
-            br.update_priors_sync(ok, res, obbs)
-            return ok, msg
+            self._log(f"Running {self.sim_robot}: {prompt[:80]}")
+            res = h.run(prompt, seed=int(time.time()) % 100, frame_cb=_frame_cb, step_cb=_step_cb)
+            return res.success, res.details
         finally:
-            env.close()
+            if ren is not None:
+                ren.close()
+            h.close()
 
     def _execute_hw(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str]:
         active_ids = [cid for cid, m in self.cameras.items() if m.get("enabled") and m.get("healthy")]
@@ -624,7 +518,7 @@ class ViewerRuntime:
         return {
             "mode": f"so101 · {Path(self.serial_port).name}" if self.serial_port else f"{sim_lbl} · sim",
             "sim_robot": self.sim_robot,
-            "available_robots": list(dict.fromkeys(["so101", "rebot", "bimanual_yam", self.sim_robot])),
+            "available_robots": list(dict.fromkeys(["so101", "rebot", self.sim_robot])),
             "hardware": self.serial_port is not None,
             "busy": self.busy,
             "status": self.status,
@@ -856,7 +750,7 @@ function applyState(s) {
   const rsel = document.getElementById('robotSelect');
   rsel.style.display = s.hardware ? 'none' : 'inline-block';
   rsel.disabled = !!s.busy;
-  const avail = s.available_robots || ['so101', 'rebot', 'bimanual_yam'];
+  const avail = s.available_robots || ['so101', 'rebot'];
   const rSig = JSON.stringify(avail);
   if (rsel.dataset.sig !== rSig) {
     rsel.dataset.sig = rSig;
@@ -1075,11 +969,13 @@ def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool =
 
 
 def _open_chromeless_fallback(url: str) -> bool:
-    """Fallback standalone OS window without browser URL bar if pywebview is unavailable."""
+    """Fallback OS app window, or system default browser if Chrome/Edge aren't installed."""
     candidates = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         shutil.which("google-chrome") or "",
         shutil.which("chromium") or "",
         shutil.which("chromium-browser") or "",
@@ -1088,6 +984,11 @@ def _open_chromeless_fallback(url: str) -> bool:
         if bin_path and os.path.isfile(bin_path):
             subprocess.Popen([bin_path, f"--app={url}", "--window-size=1280,820"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True
+    try:
+        if webbrowser.open(url):
+            return True
+    except Exception:
+        pass
     return False
 
 

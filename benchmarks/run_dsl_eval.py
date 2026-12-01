@@ -18,11 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from jetrua.universal import BimanualYAMArena, Harness, RebotArena
-from reflex.brain import AgyNeonStream, Brain, find_agy_bin
-from reflex.eyes import Eyes
-from reflex.sim_bench import SO101BenchEnv, query_memory_mb
-from reflex.spine import Spine
+from jetrua.brain import AgyNeonStream, Brain, find_agy_bin
+from jetrua.eyes import Eyes
+from jetrua.robots import Harness, RebotArena, SO101BenchEnv, query_memory_mb
+from jetrua.spine import Spine
 
 FORMAT_RULE = 'Reply ONLY with minified JSON {"task":str,"code":str} Python using `robo` (omit "steps").'
 
@@ -55,7 +54,7 @@ DSL_CASES: tuple[tuple[str, str, str, str], ...] = (
 
 
 def run_cross_embodiment_dsl() -> list[dict[str, Any]]:
-    """Offline controller check (0 VLM calls): real cube manipulation on reBot/YAM + UsdGeom.Mesh USD arm."""
+    """Offline controller check (0 VLM calls): real cube manipulation on reBot + UsdGeom.Mesh USD arm."""
     out: list[dict[str, Any]] = []
 
     rb = RebotArena(width=320, height=240)
@@ -67,18 +66,6 @@ def run_cross_embodiment_dsl() -> list[dict[str, Any]]:
         out.append({"robot": "rebot", "vlm_calls": 0, "success": bool(ok_rb), "sim_motion_s": sim_s, "details": f"{chk_rb} {msg_rb}"})
     finally:
         rb.close()
-
-    ym = BimanualYAMArena(width=320, height=240)
-    try:
-        ym.reset(seed=0)
-        p0_mint = ym.data.xpos[ym.model.body("pack_b").id].copy()
-        code_ym = 'm = robo.find("green")\nif m:\n    robo.pick(m["xyz"])\n    robo.place([0.20, 0.03, 0.06])'
-        ok_ym, sim_s, msg_ym = ym.run_closed_loop(do_reset=False, dag={"task": "yam_pack_mint", "code": code_ym, "steps": []})
-        p1_mint = ym.data.xpos[ym.model.body("pack_b").id].copy()
-        disp_ym = float(np.linalg.norm(p1_mint[:2] - p0_mint[:2]))
-        out.append({"robot": "bimanual_yam", "vlm_calls": 0, "success": bool(ok_ym and disp_ym > 0.04), "sim_motion_s": sim_s, "disp_m": round(disp_ym, 4), "details": msg_ym})
-    finally:
-        ym.close()
 
     td = Path(tempfile.mkdtemp(prefix="jetrua_dsl_usd_"))
     usda = td / "arm6_mesh.usda"
@@ -107,6 +94,7 @@ def main() -> int:
     ap.add_argument("--mock", action="store_true", help="Use deterministic offline Python policies instead of live VLM")
     ap.add_argument("--seeds", type=int, default=5, help="Seeds per task (default 5 -> 20 episodes)")
     ap.add_argument("--workers", type=int, default=0, help="Concurrent evaluation workers (default 4 live, 1 mock)")
+    ap.add_argument("--out", default=str(ROOT / "artifacts" / "dsl_eval.json"), help="Output JSON report path")
     args = ap.parse_args()
 
     if args.mock:
@@ -242,7 +230,7 @@ def main() -> int:
         "cross_embodiment": cross,
         "per_episode": episodes,
     }
-    out_path = ROOT / "artifacts" / "dsl_eval.json"
+    out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Saved {out_path}: {n_ok}/{n_ep} ({summary['pass_rate_pct']}%) | cross={summary['cross_embodiment_passed']}/{summary['cross_embodiment_total']}")

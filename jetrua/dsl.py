@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from reflex.spine import Spine
+from jetrua.spine import Spine
 
 _FORBIDDEN_NODES = (
     ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Lambda, ast.Delete, ast.NamedExpr,

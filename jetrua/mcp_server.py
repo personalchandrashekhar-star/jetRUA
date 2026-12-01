@@ -10,11 +10,10 @@ from typing import Any
 import mujoco
 import numpy as np
 
+from jetrua.eyes import Eyes
 from jetrua.llm import active_config, connect
-from jetrua.universal import Harness, _clip_qpos, _collect_freeze_dofs, _mink, _trim_ram, load_robot_spec
-from reflex.eyes import Eyes
-from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
-from reflex.spine import Spine
+from jetrua.robots import Harness, SO101BenchEnv, TASKS, _nominal_cam_pose, _trim_ram, load_robot_spec, query_memory_mb
+from jetrua.spine import Spine, solve_ik_generic
 
 TOOLS = [
     {"name": "jetrua_info", "description": "Inspect jetRUA runtime, active 1-paste LLM, memory, and supported embodiments.",
@@ -23,16 +22,16 @@ TOOLS = [
     {"name": "jetrua_connect_llm", "description": "Configure Anthropic/OpenAI/Gemini/OpenRouter/Ollama/Ultra from ONE pasted key or URL.",
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
      "inputSchema": {"type": "object", "properties": {"key_or_url": {"type": "string"}, "model": {"type": "string"}}, "required": ["key_or_url"]}},
-    {"name": "jetrua_load_robot", "description": "Load bimanual_yam, so101, rebot, or any .xml/.urdf/.usd robot articulation.",
+    {"name": "jetrua_load_robot", "description": "Load so101, rebot, or any .xml/.urdf/.usd robot articulation.",
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
      "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}},
-    {"name": "jetrua_observe", "description": "Capture overhead/wrist cameras and oriented bounding boxes (OBBs) from SO-101, reBot, YAM, or custom USD/URDF/MJCF.",
+    {"name": "jetrua_observe", "description": "Capture overhead/wrist cameras and oriented bounding boxes (OBBs) from SO-101, reBot, or custom USD/URDF/MJCF.",
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "task": {"type": "string"}, "seed": {"type": "integer"}}}},
     {"name": "jetrua_dryrun_12ms", "description": "Run dual-MjData d_sandbox IK + tabletop/container collision preflight check for [x,y,z].",
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}, "jaw": {"type": "number"}, "seed": {"type": "integer"}}, "required": ["xyz"]}},
-    {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, reBot, YAM, or custom USD/URDF/MJCF.",
+    {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, reBot, or custom USD/URDF/MJCF.",
      "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "instruction": {"type": "string"}, "seed": {"type": "integer"}}, "required": ["robot"]}},
 ]
@@ -56,7 +55,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
         if name == "jetrua_info":
             _trim_ram()
             ram, vram = query_memory_mb()
-            payload: Any = {"llm": active_config(), "rollout_backend": "mujoco-rollout", "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "rebot", "*.usd/*.urdf/*.xml"]}
+            payload: Any = {"llm": active_config(), "rollout_backend": "mujoco-rollout", "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["so101", "rebot", "*.usd/*.urdf/*.xml"]}
         elif name == "jetrua_connect_llm":
             payload = connect(args["key_or_url"], model=args.get("model"))
         elif name == "jetrua_load_robot":
@@ -97,8 +96,8 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                         finally:
                             ren.close()
                         ws = ((0.08, 0.36), (-0.22, 0.22))
-                    cid = m.camera(spec["top_cam"]).id
-                    obbs = Eyes({"width": w, "height": h, "top_pos": d.cam_xpos[cid], "top_rot": d.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=ws).extract_top_obbs(top_rgb)
+                    t_pos, t_rot, t_quat, t_fovy = _nominal_cam_pose(m, spec["top_cam"], qpos=d.qpos)
+                    obbs = Eyes({"width": w, "height": h, "top_pos": t_pos, "top_rot": t_rot, "top_quat": t_quat, "top_fovy": t_fovy, "wrist_fovy": 60.0}, workspace_bounds=ws).extract_top_obbs(top_rgb)
                     payload = {"robot": spec["kind"], "obbs": obbs}
                 finally:
                     if "env" in spec and hasattr(spec["env"], "close"):
@@ -145,31 +144,17 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                     xyz = np.asarray(args["xyz"], dtype=np.float64)
                     tcp_site, arm_jnts = spec["tcp_site"], spec["arm_joints"]
                     sid = m.site(tcp_site).id
-                    mink = _mink()
-                    cfg = mink.Configuration(m)
-                    q0 = _clip_qpos(m, d_sb.qpos)
-                    if float(np.linalg.norm([q0[m.joint(n).qposadr[0]] for n in arm_jnts])) < 0.1:
-                        seed_vals = [float(np.arctan2(xyz[1], max(xyz[0], 0.05))), 0.35, 1.2, 1.4] + [0.0] * max(0, len(arm_jnts) - 4)
-                        for idx, n in enumerate(arm_jnts):
-                            jid = m.joint(n).id
-                            q0[m.joint(n).qposadr[0]] = np.clip(seed_vals[idx], m.jnt_range[jid, 0] + 1e-4, m.jnt_range[jid, 1] - 1e-4) if m.jnt_limited[jid] else seed_vals[idx]
-                    cfg.update(q0)
-                    ft = mink.FrameTask(tcp_site, "site", position_cost=1.0, orientation_cost=0.0, lm_damping=1e-3)
-                    pt = mink.PostureTask(m, cost=1e-2)
-                    pt.set_target(q0)
-                    freeze = _collect_freeze_dofs(m)
-                    constraints = [mink.DofFreezingTask(m, dof_indices=freeze)] if freeze else None
-                    limits = [mink.ConfigurationLimit(m)]
-                    for _ in range(55):
-                        ft.set_target(mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(cfg.data.site_xmat[sid].reshape(3, 3)), xyz))
-                        cfg.integrate_inplace(np.clip(mink.solve_ik(cfg, [ft, pt], dt=0.05, solver="daqp", damping=1e-2, limits=limits, constraints=constraints), -3.0, 3.0), 0.05)
-                        if float(np.linalg.norm(cfg.data.site_xpos[sid] - xyz)) < 0.0015:
-                            break
-                    d_sb.qpos[:] = cfg.q
-                    for n in arm_jnts:
+                    q_cur = np.array([d_sb.qpos[m.joint(n).qposadr[0]] for n in arm_jnts], dtype=np.float64)
+                    seed_q = (
+                        np.array([float(np.arctan2(xyz[1], max(xyz[0], 0.05))), 0.35, 1.2, 1.4] + [0.0] * max(0, len(arm_jnts) - 4), dtype=np.float64)
+                        if float(np.linalg.norm(q_cur)) < 0.1 else None
+                    )
+                    q_arm = solve_ik_generic(m, d_sb, tcp_site, arm_jnts, xyz, seed_q=seed_q)
+                    for n, q_val in zip(arm_jnts, q_arm):
+                        d_sb.qpos[m.joint(n).qposadr[0]] = float(q_val)
                         aid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, n)
                         if aid >= 0:
-                            d_sb.ctrl[aid] = cfg.q[m.joint(n).qposadr[0]]
+                            d_sb.ctrl[aid] = float(q_val)
                     mujoco.mj_forward(m, d_sb)
                     err = float(np.linalg.norm(d_sb.site_xpos[sid] - xyz))
                     arm_bids = {int(m.jnt_bodyid[m.joint(n).id]) for n in arm_jnts}

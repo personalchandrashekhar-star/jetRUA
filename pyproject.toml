@@ -5,28 +5,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jetrua"
 version = "0.1.0"
-description = "jetRUA: 50 Hz Self-Calibrating Robot Harness for Any LLM, reBot, SO-101, OpenUSD & LeRobot"
+description = "jetRUA: Turn-0 VLM Robot Harness for SO-101, Seeed reBot B601, LeRobot, URDF & OpenUSD"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "mujoco>=3.2",
-  "opencv-python-headless>=4.9,<5",
   "numpy>=1.26",
-  "scipy>=1.12",
-  "pillow>=10.0",
-  "mink>=1.0",
-  "qpsolvers[daqp]>=4.0",
-  "psutil>=5.9",
-  "imageio-ffmpeg>=0.5",
-  "pywebview>=5.0",
+  "opencv-python-headless>=4.9,<5",
 ]
 
 [project.optional-dependencies]
 usd = ["usd-core>=24.0"]
+hw = ["lerobot", "feetech-servo-sdk"]
+desktop = ["pywebview>=5.0"]
 
 [project.scripts]
-jetrua = "reflex:main"
-reflex = "reflex:main"
+jetrua = "jetrua:main"
 
 [tool.setuptools.packages.find]
-include = ["reflex*", "jetrua*"]
+include = ["jetrua*"]

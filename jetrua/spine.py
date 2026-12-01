@@ -6,8 +6,50 @@ from typing import Any
 import time, mujoco, numpy as np
 from mujoco import rollout as mj_rollout
 
-from reflex.eyes import CUBE_COLORS
-from reflex.sim_bench import HOME_DEG
+from jetrua.eyes import CUBE_COLORS
+
+HOME_DEG = np.array([0.0, -98.0, 95.0, -75.0, 0.0, 45.0], dtype=np.float64)
+
+
+def solve_ik_generic(
+    model: mujoco.MjModel, data: mujoco.MjData, site_name: str,
+    arm_joints: list[str] | tuple[str, ...], tgt_xyz: np.ndarray | list[float],
+    tgt_rot: np.ndarray | None = None, seed_q: list[float] | np.ndarray | None = None,
+) -> np.ndarray:
+    """Dependency-free N-DoF damped-least-squares Jacobian IK using MuJoCo + NumPy."""
+    d = mujoco.MjData(model)
+    d.qpos[:] = data.qpos[:]
+    sid = model.site(site_name).id
+    jids = [model.joint(n).id for n in arm_joints]
+    qadr = np.array([model.jnt_qposadr[j] for j in jids], dtype=int)
+    vadr = np.array([model.jnt_dofadr[j] for j in jids], dtype=int)
+    lo = np.array([model.jnt_range[j, 0] + 1e-4 if model.jnt_limited[j] else -3.14 for j in jids], dtype=np.float64)
+    hi = np.array([model.jnt_range[j, 1] - 1e-4 if model.jnt_limited[j] else 3.14 for j in jids], dtype=np.float64)
+    tgt = np.asarray(tgt_xyz, dtype=np.float64)
+    if seed_q is not None:
+        d.qpos[qadr] = np.clip(np.asarray(seed_q, dtype=np.float64)[: len(jids)], lo, hi)
+    q_ref = d.qpos[qadr].copy()
+    jacp, jacr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    for _ in range(55):
+        mujoco.mj_kinematics(model, d)
+        mujoco.mj_comPos(model, d)
+        ep = tgt - d.site_xpos[sid]
+        cur_r = d.site_xmat[sid].reshape(3, 3)
+        er = (
+            0.5 * (np.cross(cur_r[:, 0], tgt_rot[:, 0]) + np.cross(cur_r[:, 1], tgt_rot[:, 1]) + np.cross(cur_r[:, 2], tgt_rot[:, 2]))
+            if tgt_rot is not None else np.zeros(3)
+        )
+        if float(np.linalg.norm(ep)) < 8e-4 and (tgt_rot is None or float(np.linalg.norm(er)) < 0.015):
+            break
+        mujoco.mj_jacSite(model, d, jacp, jacr, sid)
+        if tgt_rot is not None:
+            J = np.vstack([jacp[:, vadr], 0.35 * jacr[:, vadr]])
+            err = np.concatenate([ep, 0.35 * er])
+        else:
+            J, err = jacp[:, vadr], ep
+        dq = J.T @ np.linalg.solve(J @ J.T + 1e-3 * np.eye(len(err)), err) - 1e-3 * (d.qpos[qadr] - q_ref)
+        d.qpos[qadr] = np.clip(d.qpos[qadr] + np.clip(dq, -0.25, 0.25), lo, hi)
+    return d.qpos[qadr].copy()
 
 
 @dataclass(frozen=True)
@@ -401,7 +443,7 @@ class Spine:
         if not self._obstacles_armed and hasattr(self.env, "observe") and hasattr(self.env, "nominal_cameras"):
             obs0 = self.env.observe()
             if isinstance(obs0, dict) and obs0.get("top_rgb") is not None:
-                from reflex.eyes import Eyes
+                from jetrua.eyes import Eyes
                 self.set_obstacle_obbs(Eyes(self.env.nominal_cameras()).extract_top_obbs(obs0["top_rgb"]))
         pitch = None if pitch_deg is None else float(np.deg2rad(float(pitch_deg)))
         q_arm, err = self.solve_ik(np.asarray(xyz, dtype=np.float64), float(yaw), pitch=pitch, wrap_mod90=wrap_mod90)
@@ -883,7 +925,7 @@ class Spine:
         obs_obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"]) if eyes is not None else []
         self.set_obstacle_obbs(obs_obbs, active_target=None)
         if dag.get("code"):
-            from reflex.dsl import execute_policy_code
+            from jetrua.dsl import execute_policy_code
             res = execute_policy_code(str(dag["code"]), self, eyes=eyes, priors=p, init_obbs=obs_obbs)
             self.set_obstacle_obbs(None)
             self._obstacles_armed = False
