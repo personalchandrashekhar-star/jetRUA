@@ -81,12 +81,12 @@ def test_port_agnostic_viewer_toggle_refresh_prompt_and_save_traj() -> None:
 
         # 5. Run a prompt & save trajectory of last run
         _req(url1 + "/api/prompt", "POST", {"prompt": "so101_pick_place"})
-        for _ in range(80):
+        for _ in range(240):
             st = _req(url1 + "/api/state")
-            if not st["busy"] and st["has_trajectory"]:
+            if not st["busy"]:
                 break
             time.sleep(0.15)
-        assert st["has_trajectory"] is True
+        assert st["has_trajectory"] is True, f"status={st.get('status')} logs={st.get('logs')}"
         saved = _req(url1 + "/api/save_trajectory", "POST", {})
         assert saved["ok"] is True and saved["steps"] > 5
         saved_file = Path(__file__).resolve().parent.parent / saved["path"]

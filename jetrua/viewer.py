@@ -408,12 +408,13 @@ class ViewerRuntime:
                 if tcp_id >= 0:
                     rec["tcp_xyz"] = [round(float(v), 4) for v in dat.site_xpos[tcp_id]]
                 steps_rec.append(rec)
-            if stride[0] % 28 == 0:
+            if stride[0] % 60 == 0:
                 _render_pair(env_s.model, env_s.data, top_cam, wrist_cam)
 
         try:
             self._log(f"Running {self.sim_robot}: {prompt[:80]}")
-            res = h.run(prompt, seed=int(time.time()) % 100, frame_cb=_frame_cb, step_cb=_step_cb)
+            seed = 0 if os.environ.get("REFLEX_VLM_MODE") == "mock" else int(time.time()) % 100
+            res = h.run(prompt, seed=seed, frame_cb=_frame_cb, step_cb=_step_cb)
             return res.success, res.details
         finally:
             if ren is not None:
