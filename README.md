@@ -67,9 +67,28 @@ We separate **live VLM visual planning** from **offline `0`-VLM controller tests
 
 > **Current Scope & Honest Gaps:** Committed metrics and videos are **MuJoCo simulations** (committed physical hardware run logs are still WIP). Built-in 0-VRAM perception relies on tabletop HSV + LAB/GrabCut segmentation, and custom `.usd` / `.urdf` import is an experimental preview (arbitrary complex meshes fall back to convex hulls/primitives or synthesized grippers/tables when missing).
 
+---
+
+## MuJoCo Simulation Previews
+
+All recordings run unpaused continuous MuJoCo physics at `1.00×` wall-clock speed (`0` VLM calls in these controller previews):
+
+| **Seeed `reBot` B601 `mink` QP IK (`1/1` CI)** | **SO-101 Camera-Bumped DR (`74/80`)** |
+| :---: | :---: |
+| Single 6-DoF arm ([▶ MP4](./docs/demos/rebot_pick_place.mp4)) | Monocular wrist parallax ([▶ MP4](./docs/demos/so101_pick_place.mp4)) |
+| <img src="./docs/assets/demo_rebot.gif" alt="reBot demo" width="100%"> | <img src="./docs/assets/demo_pick_place.gif" alt="SO-101 pick-place demo" width="100%"> |
+
+---
+
+## Camera Setup
+
+Mount an ordinary USB webcam overhead (`75°–90°`) or on a tripod (`40°–60°`), run a 60-second 4-point click calibration once (`jetrua.calibrate_top_camera`), and `priors.json` tracks residual camera drift across runs — see [`docs/HARDWARE_SETUP.md`](./docs/HARDWARE_SETUP.md) and [`CONNECT_LLM.md`](./CONNECT_LLM.md).
+
 <p align="center">
-  <img src="./docs/assets/learning_curve.svg" alt="jetRUA Offline Ep 1 to Ep 5 Self-Calibration Curve" width="100%">
+  <img src="./docs/assets/ideal_cam_setup_schematic.png" alt="Camera Setup Schematic" width="100%">
 </p>
+
+---
 
 ## Need a Faster Harness?
 
@@ -83,31 +102,3 @@ If you need production-grade throughput, continuous VLM video narration during m
 - **[Hebbian-Robotics/rua](https://github.com/Hebbian-Robotics/rua)** — Rust + LiveKit low-latency camera streaming runtime proven on physical SO-101 arms.
 
 **Why didn't `jetRUA` adopt their method?** Those harnesses require ROS 2, dedicated C++/Rust real-time daemons, continuous background VLM video streams, or RGB-D point clouds—`jetRUA` deliberately skips them so an enthusiast with a `$110` depthless USB arm and a laptop CPU can `pip install -e .` and hack in single-process Python with zero idle token cost or GPU VRAM.
-
----
-
-## MuJoCo Simulation Previews
-
-All recordings run unpaused continuous MuJoCo physics at `1.00×` wall-clock speed (`0` VLM calls in the `reBot` and `Bimanual YAM` previews below):
-
-| **Bimanual YAM Scripted Preview (`19/20`)** | **Seeed `reBot` B601 `mink` QP IK (`1/1` CI)** | **SO-101 Camera-Bumped DR (`74/80`)** |
-| :---: | :---: | :---: |
-| Dual 6-DoF arms ([▶ MP4](./docs/demos/bimanual_yam_packing.mp4)) | Single 6-DoF arm ([▶ MP4](./docs/demos/rebot_pick_place.mp4)) | Monocular wrist parallax ([▶ MP4](./docs/demos/so101_pick_place.mp4)) |
-| <img src="./docs/assets/demo_bimanual_yam.gif" alt="Bimanual YAM demo" width="100%"> | <img src="./docs/assets/demo_rebot.gif" alt="reBot demo" width="100%"> | <img src="./docs/assets/demo_pick_place.gif" alt="SO-101 pick-place demo" width="100%"> |
-
----
-
-## Supported Robots & Hardware Setup
-
-| Robot / Source | Loader | Current Status |
-| :--- | :--- | :--- |
-| **SO-101 Sim & LeRobot USB** | `Harness.from_robot("so101")` / `from_lerobot(bot)` | Full Turn-0 `robo.*` + 2-stop wrist parallax + `priors.json` + 50 Hz deadline-paced serial bridge |
-| **Seeed `reBot` B601** | `Harness.from_robot("rebot")` | 6-DoF `mink` DAQP QP IK MuJoCo preview (`robo.*` Python + `robo.skill` supported) |
-| **Bimanual YAM (`i2rt_yam`)** | `Harness.from_robot("bimanual_yam")` | Scripted dual-arm MuJoCo preview (`19/20`) + left-arm `robo.*` Python execution |
-| **Custom USD / URDF / MJCF** | `Harness.from_robot("bot.usd")` | Experimental joint/camera/`UsdGeom.Mesh` loader (synthesizes missing gripper/table for quick sandbox tests) |
-
-Mount an ordinary USB webcam overhead (`75°–90°`) or on a tripod (`40°–60°`), run a 60-second 4-point click calibration once (`jetrua.calibrate_top_camera`), and `priors.json` tracks residual camera drift across runs — see [`docs/HARDWARE_SETUP.md`](./docs/HARDWARE_SETUP.md) and [`CONNECT_LLM.md`](./CONNECT_LLM.md).
-
-<p align="center">
-  <img src="./docs/assets/ideal_cam_setup_schematic.png" alt="Camera Setup Schematic" width="100%">
-</p>
