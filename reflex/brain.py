@@ -39,8 +39,12 @@ class AgyNeonStream:
         if not agy:
             raise FileNotFoundError("agy CLI not found")
         self.close_proc()
-        cmd = [agy, "--dangerously-skip-permissions", *(["--model", os.environ["AGY_MODEL"]] if os.environ.get("AGY_MODEL") else []),
-               "--effort", "low", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]
+        cmd = [
+            agy, "--dangerously-skip-permissions",
+            *(["--model", os.environ["AGY_MODEL"]] if os.environ.get("AGY_MODEL") else []),
+            *(["--effort", os.environ["AGY_EFFORT"]] if os.environ.get("AGY_EFFORT") else []),
+            "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json",
+        ]
         self._proc = subprocess.Popen(
             cmd, cwd=self._cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
         )
@@ -56,8 +60,11 @@ class AgyNeonStream:
             if s.startswith("{"):
                 ev = json.loads(s)
                 if ev.get("event") == "result":
+                    res = ev["result"]
+                    if res.get("status") == "ERROR":
+                        raise RuntimeError(str(res.get("error") or "agy error"))
                     self.turns += 1
-                    return ev["result"]
+                    return res
         raise RuntimeError("agy stream closed unexpectedly")
 
     def _update_delta(self, u: dict[str, Any]) -> dict[str, int]:
@@ -87,14 +94,25 @@ class AgyNeonStream:
     def ask_dag(self, task: str, priors_xy: list[float], obb_json: str, jpg_bytes: bytes = b"") -> tuple[str, dict[str, int], float]:
         t0 = time.perf_counter()
         with self._lock:
-            if self._proc is None or self._proc.poll() is not None or self.turns >= 12:
+            if self._proc is None or self._proc.poll() is not None or self.turns >= 5:
                 self._spawn()
+            ext = "webp" if (len(jpg_bytes) >= 12 and jpg_bytes[:4] == b"RIFF" and jpg_bytes[8:12] == b"WEBP") else "jpg"
             img_ref = ""
             if jpg_bytes:
-                img_path = Path(self._cwd) / "turn0.jpg"
+                img_path = Path(self._cwd) / f"turn0_{self.turns}.{ext}"
                 img_path.write_bytes(jpg_bytes)
                 img_ref = f" @{img_path.name}"
-            res = self._send_raw(f"Do NOT call shell/write tools. Inspect{img_ref} and return ONLY minified JSON. task={task} priors={json.dumps(priors_xy)} obbs={obb_json}")
+            prompt_txt = f"Do NOT call shell/write tools. Inspect{img_ref} and return ONLY minified JSON. task={task} priors={json.dumps(priors_xy)} obbs={obb_json}"
+            try:
+                res = self._send_raw(prompt_txt)
+            except Exception:
+                self.close_proc()
+                self._spawn()
+                if jpg_bytes:
+                    img_path = Path(self._cwd) / f"turn0_{self.turns}.{ext}"
+                    img_path.write_bytes(jpg_bytes)
+                    prompt_txt = f"Do NOT call shell/write tools. Inspect @{img_path.name} and return ONLY minified JSON. task={task} priors={json.dumps(priors_xy)} obbs={obb_json}"
+                res = self._send_raw(prompt_txt)
             self.status = "ready"
             return str(res.get("response", "{}")), self._update_delta(res.get("usage") or {}), time.perf_counter() - t0
 
@@ -253,6 +271,13 @@ class Brain:
     ) -> tuple[dict[str, Any], float, int]:
         """Single Turn-0 inference call (configured REST API -> Ultra stream -> mock oracle)."""
         t0 = time.perf_counter()
+        ts = task.strip()
+        if ts.startswith("{") or re.match(r"^(?:```(?:python|py)\b|(?:[a-zA-Z_]\w*\s*=\s*)?robo\.)", ts):
+            raw_direct: Any = {"task": "direct_policy", "code": ts, "steps": []} if not ts.startswith(("{", "```")) else ts
+            direct_dag = parse_and_clamp_dag(raw_direct, "direct_policy", obb_json, workspace_bounds=workspace_bounds)
+            if direct_dag.get("code") or direct_dag.get("steps"):
+                self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "direct", "raw": ts, "source": "direct"}
+                return direct_dag, time.perf_counter() - t0, 0
         if bridge_plans and episode_key and episode_key in bridge_plans:
             entry = bridge_plans[episode_key]
             tok = int(entry.get("tokens", 680)); self.tokens_spent += tok

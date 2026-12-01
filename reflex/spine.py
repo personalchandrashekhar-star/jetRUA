@@ -61,6 +61,16 @@ class Spine:
         self.site_id, self.wrist_cam_id = self.m.site(cfg.tcp_site).id, self.m.camera(cfg.wrist_cam).id
         self._arm_bids = {int(self.m.jnt_bodyid[self.m.joint(n).id]) for n in all_j}
         self._jaw_bid = int(self.m.jnt_bodyid[self.m.joint(cfg.gripper_joint).id])
+        self._bin_bid = mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_BODY, "bin")
+        self._bin_qadr = (
+            int(self.m.jnt_qposadr[self.m.body_jntadr[self._bin_bid]])
+            if (self._bin_bid >= 0 and self.m.body_jntnum[self._bin_bid] > 0 and self.m.jnt_type[self.m.body_jntadr[self._bin_bid]] == mujoco.mjtJoint.mjJNT_FREE)
+            else None
+        )
+        self._rgb_bin_pose: tuple[float, float, float] | None = None
+        self._obstacles_armed = False
+        self._jaw_closed_cmd = False
+        self._thin_rim_latched = False
         self._sandbox_free_qadr = [int(self.m.jnt_qposadr[j]) for j in range(self.m.njnt) if self.m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
         self.q_empty_closed = self._calibrate_empty_jaw()
         self.rollout_backend = _probe_rollout_backend()
@@ -99,6 +109,21 @@ class Spine:
     def jaw_value(self) -> float:
         q_g = float(self.d_real.qpos[self.qadr[-1]])
         return q_g if self.cfg.is_linear_jaw else float(self.cfg.jaw_min + np.rad2deg(q_g - self.q_empty_closed))
+
+    def current_tcp_xyz(self) -> np.ndarray:
+        return self.fk_tcp(self.d_real.qpos[self.qadr])[0]
+
+    def is_holding(self, thin_rim: bool = False) -> bool:
+        if not self._jaw_closed_cmd:
+            return False
+        req = (0.0004 if self.cfg.is_linear_jaw else 0.08) if (thin_rim or self._thin_rim_latched) else self.cfg.stall_delta
+        return bool(self.jaw_value() > self.cfg.jaw_min + req)
+
+    def open_jaw_to(self, deg: float | None = None) -> dict[str, Any]:
+        self._jaw_closed_cmd = False
+        self._thin_rim_latched = False
+        q_arm = self.d_real.qpos[self.qadr[: self.n_arm]].copy()
+        return self.move_to_joints(q_arm, self.cfg.jaw_max if deg is None else float(deg))
 
     def fk_tcp(self, q_rad: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         self._sync_sandbox(q_rad)
@@ -165,11 +190,14 @@ class Spine:
 
     def set_obstacle_obbs(self, obbs: list[dict[str, Any]] | None, active_target: str | None = None) -> None:
         """Register RGB-observed rigid container walls (e.g. `bin` walls) as keepouts when not grasping the container."""
+        self._obstacles_armed = True
         self._dynamic_keepouts.clear()
+        self._rgb_bin_pose = None
         if not obbs or str(active_target or "").lower() in ("bin", "tray", "green_tray", "green_bin"):
             return
         for o in obbs:
             if o.get("kind") == "bin":
+                self._rgb_bin_pose = (float(o["xyz"][0]), float(o["xyz"][1]), float(o.get("yaw", 0.0)))
                 corners = o.get("corners_xy")
                 if isinstance(corners, list) and len(corners) == 4:
                     for k in range(4):
@@ -189,24 +217,42 @@ class Spine:
                         self._dynamic_keepouts.append((lo, hi, "bin_wall"))
 
     def _preflight_detail(self, q_target: np.ndarray, jaw_ctrl: float) -> tuple[bool, str]:
-        """Check TCP floor, keepout/obstacle boxes, AND real MuJoCo table/self-collision contacts (`d_sandbox.ncon`)."""
+        """Check TCP floor, volumetric jaw keepouts, AND real MuJoCo contacts (`d_sandbox.ncon`) without ground-truth leaks."""
         self._sync_sandbox(np.append(q_target, jaw_ctrl))
-        p = self.d_sandbox.site_xpos[self.site_id]
+        p = self.d_sandbox.site_xpos[self.site_id].copy()
         if float(p[2]) < self.z_floor_m:
             return False, "z_floor"
         for lo, hi in self.keepout_boxes:
             if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
                 return False, "keepout"
-        for lo, hi, tag in self._dynamic_keepouts:
-            if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
-                return False, f"collision:{tag}"
+        if self._dynamic_keepouts:
+            rot = self.d_sandbox.site_xmat[self.site_id].reshape(3, 3)
+            j_ax = rot[:, self.cfg.jaw_axis]
+            open_frac = float(np.clip((jaw_ctrl - self.jaw_lo) / max(self.jaw_hi - self.jaw_lo, 1e-6), 0.0, 1.0))
+            h_span = (0.012 + 0.026 * open_frac) if not self.cfg.is_linear_jaw else (0.010 + float(max(0.0, jaw_ctrl)))
+            sample_pts = (p, p + h_span * j_ax, p - h_span * j_ax, p + 0.5 * h_span * j_ax, p - 0.5 * h_span * j_ax)
+            for sp in sample_pts:
+                for lo, hi, tag in self._dynamic_keepouts:
+                    if lo[0] <= sp[0] <= hi[0] and lo[1] <= sp[1] <= hi[1] and lo[2] <= sp[2] <= hi[2]:
+                        return False, f"collision:{tag}"
+        saved_bin = None
+        if self._rgb_bin_pose is not None and self._bin_qadr is not None:
+            bx, by, byaw = self._rgb_bin_pose
+            saved_bin = self.d_sandbox.qpos[self._bin_qadr : self._bin_qadr + 7].copy()
+            self.d_sandbox.qpos[self._bin_qadr : self._bin_qadr + 7] = np.array([bx, by, 0.0, np.cos(0.5 * byaw), 0.0, 0.0, np.sin(0.5 * byaw)])
+            mujoco.mj_kinematics(self.m, self.d_sandbox)
         mujoco.mj_collision(self.m, self.d_sandbox)
+        if saved_bin is not None and self._bin_qadr is not None:
+            self.d_sandbox.qpos[self._bin_qadr : self._bin_qadr + 7] = saved_bin
+            mujoco.mj_kinematics(self.m, self.d_sandbox)
         for ci in range(int(self.d_sandbox.ncon)):
             con = self.d_sandbox.contact[ci]
+            b1, b2 = int(self.m.geom_bodyid[con.geom1]), int(self.m.geom_bodyid[con.geom2])
+            if b1 not in self._arm_bids and b2 not in self._arm_bids:
+                continue
+            if self._bin_bid >= 0 and self._bin_bid in (b1, b2) and float(con.dist) < -0.0015:
+                return False, "collision:bin_wall"
             if float(con.dist) < -0.004:
-                b1, b2 = int(self.m.geom_bodyid[con.geom1]), int(self.m.geom_bodyid[con.geom2])
-                if b1 not in self._arm_bids and b2 not in self._arm_bids:
-                    continue
                 n1, n2 = (self.m.geom(con.geom1).name or ""), (self.m.geom(con.geom2).name or "")
                 if "table" in (n1, n2):
                     return False, f"collision:{n1 or b1}<->{n2 or b2}"
@@ -253,6 +299,11 @@ class Spine:
             tcp = self.fk_tcp(self.d_real.qpos[self.qadr])[0]
             self.last_receipt = {"ok": False, "collision": reason, "jaw_deg": round(self.jaw_value(), 2), "tcp_xyz": [round(float(v), 4) for v in tcp]}
             return self.last_receipt
+        if jaw_val <= self.cfg.jaw_min + (0.0015 if self.cfg.is_linear_jaw else 1.5):
+            self._jaw_closed_cmd = True
+        elif jaw_val > self.cfg.jaw_min + (0.004 if self.cfg.is_linear_jaw else 4.0):
+            self._jaw_closed_cmd = False
+            self._thin_rim_latched = False
         p0, p1 = self.fk_tcp(self.d_real.qpos[self.qadr])[0], self.fk_tcp(np.append(q_goal, jaw_ctrl))[0]
         steps = max(8, int(max(float(np.linalg.norm(p1 - p0)) / max(spd, 0.05), float(np.max(np.abs(q_goal - q0))) / (2.2 * max(spd / 0.15, 1.0))) / 0.02))
         for i in range(1, steps + 1):
@@ -269,34 +320,44 @@ class Spine:
         jaw: float | None = None, speed: float | None = None, wrap_mod90: bool = False,
     ) -> dict[str, Any]:
         """Move TCP to 6-DoF pose and return structured IK, collision, jaw & contact receipt."""
+        if not self._obstacles_armed and hasattr(self.env, "observe") and hasattr(self.env, "nominal_cameras"):
+            obs0 = self.env.observe()
+            if isinstance(obs0, dict) and obs0.get("top_rgb") is not None:
+                from reflex.eyes import Eyes
+                self.set_obstacle_obbs(Eyes(self.env.nominal_cameras()).extract_top_obbs(obs0["top_rgb"]))
         pitch = None if pitch_deg is None else float(np.deg2rad(float(pitch_deg)))
         q_arm, err = self.solve_ik(np.asarray(xyz, dtype=np.float64), float(yaw), pitch=pitch, wrap_mod90=wrap_mod90)
-        rec = self.move_to_joints(q_arm, self.jaw_value() if jaw is None else float(jaw), speed=speed)
+        jaw_cmd = (self.cfg.jaw_min if self._jaw_closed_cmd else self.jaw_value()) if jaw is None else float(jaw)
+        rec = self.move_to_joints(q_arm, jaw_cmd, speed=speed)
         self.last_receipt = {
             "ok": bool(rec["ok"] and err <= 0.010), "ik_err_mm": round(float(err) * 1000.0, 2),
             "collision": rec["collision"], "jaw_deg": rec["jaw_deg"],
-            "held": bool(self.jaw_value() > self.cfg.jaw_min + 0.08), "tcp_xyz": rec["tcp_xyz"],
+            "held": self.is_holding(), "tcp_xyz": rec["tcp_xyz"],
         }
         return self.last_receipt
 
     def move_tcp(self, xyz: np.ndarray, yaw: float = 0.0, jaw_val: float | None = None, speed: float | None = None, wrap_mod90: bool = True, pitch: float | None = None) -> float:
         q_arm, err = self.solve_ik(xyz, yaw, pitch=pitch, wrap_mod90=wrap_mod90)
-        self.move_to_joints(q_arm, self.jaw_value() if jaw_val is None else jaw_val, speed=speed)
+        jaw_cmd = (self.cfg.jaw_min if self._jaw_closed_cmd else self.jaw_value()) if jaw_val is None else jaw_val
+        self.move_to_joints(q_arm, jaw_cmd, speed=speed)
         return err
 
-    def grasp_until_stall(self) -> tuple[bool, float]:
+    def grasp_until_stall(self, thin_rim: bool = False) -> tuple[bool, float]:
+        self._jaw_closed_cmd = True
+        self._thin_rim_latched = bool(thin_rim)
+        stall_req = (0.0004 if self.cfg.is_linear_jaw else 0.08) if thin_rim else self.cfg.stall_delta
         q_arm, cmd, hist = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_value(), []
         step_delta = -0.0025 if self.cfg.is_linear_jaw else -2.0
         for _ in range(36):
             cmd = max(self.cfg.jaw_min, cmd + step_delta)
             self.env.step_ctrl(np.append(q_arm, self.jaw_to_ctrl(cmd)))
             cur = self.jaw_value(); hist.append(cur)
-            if len(hist) >= 6 and abs(hist[-1] - hist[-5]) < (0.0004 if self.cfg.is_linear_jaw else 0.35) and (cmd <= self.cfg.jaw_min + (0.002 if self.cfg.is_linear_jaw else 2.5) or cur > self.cfg.jaw_min + self.cfg.stall_delta):
+            if len(hist) >= 6 and abs(hist[-1] - hist[-5]) < (0.0004 if self.cfg.is_linear_jaw else 0.35) and (cmd <= self.cfg.jaw_min + (0.002 if self.cfg.is_linear_jaw else 2.5) or cur > self.cfg.jaw_min + stall_req):
                 break
         for _ in range(4):
             self.env.step_ctrl(np.append(q_arm, self.jaw_to_ctrl(self.cfg.jaw_min)))
         stalled = self.jaw_value()
-        return stalled > (self.cfg.jaw_min + self.cfg.stall_delta), stalled
+        return stalled > (self.cfg.jaw_min + stall_req), stalled
 
     def _wrist_scan(self, pts: tuple[tuple[float, float, float], ...], eyes: Any, hint: str, jaw: float | None = None, approx_z: float = 0.024) -> np.ndarray | None:
         jv = self.cfg.jaw_min if jaw is None else jaw
@@ -332,7 +393,7 @@ class Spine:
                 self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp, wrap_mod90=wrap, pitch=pitch)
             raw_sag = self._last_cmd_arm - self.d_real.qpos[self.qadr[: self.n_arm]]
             sag_vec = np.sign(raw_sag) * np.maximum(0.0, np.abs(raw_sag) - 0.025)
-            _, stalled = self.grasp_until_stall()
+            _, stalled = self.grasp_until_stall(thin_rim=thin_rim)
             if self.jaw_value() > (self.cfg.jaw_min + stall_req):
                 self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14, wrap_mod90=wrap, pitch=pitch)
                 return self.jaw_value() > (self.cfg.jaw_min + stall_req), stalled, sag_vec
@@ -617,8 +678,9 @@ class Spine:
         self.set_obstacle_obbs(obs_obbs, active_target=None)
         if dag.get("code"):
             from reflex.dsl import execute_policy_code
-            res = execute_policy_code(str(dag["code"]), self, eyes=eyes, priors=p)
+            res = execute_policy_code(str(dag["code"]), self, eyes=eyes, priors=p, init_obbs=obs_obbs)
             self.set_obstacle_obbs(None)
+            self._obstacles_armed = False
             if (res.get("escalated") or res.get("misses", 0) > 0) and callable(replan_fn):
                 obs_now = dict(self.env.observe())
                 obs_now["receipts"], obs_now["escalate_reason"] = res.get("logs", []), res.get("escalate_reason", "")
@@ -675,6 +737,7 @@ class Spine:
         if eyes is not None and (is_bench_task or any(str(s.get("target") or "") == "bin" and s.get("op") == "place" for s in dag.get("steps", []))) and (goals or sweeps):
             misses += self._verify_recover(goals, sweeps, eyes, ep_cam_delta, p_mode)
         self.set_obstacle_obbs(None)
+        self._obstacles_armed = False
         if misses > 0 and callable(replan_fn):
             new_dag = replan_fn(self.env.observe(), misses)
             if isinstance(new_dag, dict) and (new_dag.get("steps") or new_dag.get("code")):

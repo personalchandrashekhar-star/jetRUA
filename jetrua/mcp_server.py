@@ -16,24 +16,24 @@ from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
 from reflex.spine import Spine, _probe_rollout_backend
 
-def _ann(ro: bool, destr: bool = False, idem: bool = True, ow: bool = False) -> dict[str, bool]:
-    return {"readOnlyHint": ro, "destructiveHint": destr, "idempotentHint": idem, "openWorldHint": ow}
-
-
 TOOLS = [
     {"name": "jetrua_info", "description": "Inspect jetRUA runtime, active 1-paste LLM, memory, and supported embodiments.",
-     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {}}},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+     "inputSchema": {"type": "object", "properties": {}}},
     {"name": "jetrua_connect_llm", "description": "Configure Anthropic/OpenAI/Gemini/OpenRouter/Ollama/Ultra from ONE pasted key or URL.",
-     "annotations": _ann(False, destr=False, idem=True, ow=False),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
      "inputSchema": {"type": "object", "properties": {"key_or_url": {"type": "string"}, "model": {"type": "string"}}, "required": ["key_or_url"]}},
     {"name": "jetrua_load_robot", "description": "Load bimanual_yam, so101, rebot, or any .xml/.urdf/.usd robot articulation.",
-     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+     "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}},
     {"name": "jetrua_observe", "description": "Capture overhead/wrist cameras and oriented bounding boxes (OBBs) from SO-101, reBot, YAM, or custom USD/URDF/MJCF.",
-     "annotations": _ann(True, idem=False), "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "task": {"type": "string"}, "seed": {"type": "integer"}}}},
-    {"name": "jetrua_dryrun_12ms", "description": "Run dual-MjData d_sandbox IK + tabletop collision preflight check for [x,y,z].",
-     "annotations": _ann(True), "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}, "seed": {"type": "integer"}}, "required": ["xyz"]}},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+     "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "task": {"type": "string"}, "seed": {"type": "integer"}}}},
+    {"name": "jetrua_dryrun_12ms", "description": "Run dual-MjData d_sandbox IK + tabletop/container collision preflight check for [x,y,z].",
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+     "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "xyz": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}, "jaw": {"type": "number"}, "seed": {"type": "integer"}}, "required": ["xyz"]}},
     {"name": "jetrua_run_task", "description": "Execute a Turn-0 + 50Hz closed-loop manipulation task on SO-101, reBot, YAM, or custom USD/URDF/MJCF.",
-     "annotations": _ann(False, destr=True, idem=False, ow=True),
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
      "inputSchema": {"type": "object", "properties": {"robot": {"type": "string"}, "instruction": {"type": "string"}, "seed": {"type": "integer"}}, "required": ["robot"]}},
 ]
 
@@ -109,16 +109,20 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
             if robot.lower() in ("so101", "so101_pick_place"):
                 env = SO101BenchEnv("so101_pick_place")
                 try:
-                    env.reset(seed=int(args.get("seed", 0)))
+                    obs = env.reset(seed=int(args.get("seed", 0)))
                     sp = Spine(env)
+                    sp.set_obstacle_obbs(Eyes(env.nominal_cameras()).extract_top_obbs(obs["top_rgb"]))
                     xyz, yaw = np.asarray(args["xyz"], dtype=np.float64), float(args.get("yaw", 0.0))
-                    q_hi, _ = sp.solve_ik(xyz + np.array([0.0, 0.0, 0.065]), yaw)
-                    q, err = sp.solve_ik(xyz, yaw)
-                    safe_table, col_reason = sp._preflight_detail(q, sp.jaw_lo)
-                    dr = sp.dryrun_waypoints([np.append(q_hi, sp.jaw_lo), np.append(q, sp.jaw_lo)])
+                    jaw_deg = float(args["jaw"]) if args.get("jaw") is not None else float(sp.jaw_value())
+                    jaw_ctrl = sp.jaw_to_ctrl(jaw_deg)
+                    wrap90 = bool(args.get("wrap_mod90", False))
+                    q_hi, _ = sp.solve_ik(xyz + np.array([0.0, 0.0, 0.065]), yaw, wrap_mod90=wrap90)
+                    q, err = sp.solve_ik(xyz, yaw, wrap_mod90=wrap90)
+                    safe_table, col_reason = sp._preflight_detail(q, jaw_ctrl)
+                    dr = sp.dryrun_waypoints([np.append(q_hi, jaw_ctrl), np.append(q, jaw_ctrl)])
                     payload = {"reachable": bool(safe_table and dr["safe"] and err < 0.01), "safe_above_table": safe_table,
                                "collision": None if safe_table else col_reason, "ik_err_mm": round(err * 1000.0, 2),
-                               "safe": dr["safe"], "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
+                               "safe": bool(safe_table and dr["safe"]), "wall_ms": dr["wall_ms"], "max_disturb_m": dr["max_disturb_m"]}
                 finally:
                     env.close()
                     _trim_ram()
@@ -128,7 +132,10 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                     t_dr0 = time.perf_counter()
                     m = spec["model"]
                     d_sb = mujoco.MjData(m)
-                    if spec["kind"] == "rebot":
+                    if "env" in spec:
+                        spec["env"].reset(seed=int(args.get("seed", 0)))
+                        d_sb.qpos[:], d_sb.ctrl[:] = spec["env"].data.qpos[:], spec["env"].data.ctrl[:]
+                    elif spec["kind"] == "rebot":
                         mujoco.mj_resetDataKeyframe(m, d_sb, 0)
                     else:
                         mujoco.mj_resetData(m, d_sb)
@@ -166,20 +173,34 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
                     mujoco.mj_forward(m, d_sb)
                     err = float(np.linalg.norm(d_sb.site_xpos[sid] - xyz))
                     arm_bids = {int(m.jnt_bodyid[m.joint(n).id]) for n in arm_jnts}
+                    for g_i in range(m.nbody):
+                        if int(m.body_parentid[g_i]) in arm_bids:
+                            arm_bids.add(g_i)
                     table_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "table")
+                    bin_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "bin")
                     table_hit = any(
-                        (c.geom1 == table_bid and int(m.geom_bodyid[c.geom2]) in arm_bids)
-                        or (c.geom2 == table_bid and int(m.geom_bodyid[c.geom1]) in arm_bids)
+                        float(c.dist) < -0.003 and (
+                            (c.geom1 == table_bid and int(m.geom_bodyid[c.geom2]) in arm_bids)
+                            or (c.geom2 == table_bid and int(m.geom_bodyid[c.geom1]) in arm_bids)
+                        )
                         for c in d_sb.contact[: d_sb.ncon]
                     ) if table_bid >= 0 else False
-                    safe_table = bool(not table_hit and d_sb.site_xpos[sid][2] >= 0.005)
+                    bin_hit = any(
+                        float(c.dist) < -0.0015 and (
+                            (int(m.geom_bodyid[c.geom1]) == bin_bid and int(m.geom_bodyid[c.geom2]) in arm_bids)
+                            or (int(m.geom_bodyid[c.geom2]) == bin_bid and int(m.geom_bodyid[c.geom1]) in arm_bids)
+                        )
+                        for c in d_sb.contact[: d_sb.ncon]
+                    ) if bin_bid >= 0 else False
+                    safe_table = bool(not table_hit and not bin_hit and d_sb.site_xpos[sid][2] >= 0.005)
+                    col_reason = "collision:bin_wall" if bin_hit else ("table_contact" if table_hit else ("z_floor" if d_sb.site_xpos[sid][2] < 0.005 else None))
                     mujoco.mj_step(m, d_sb, nstep=6)
                     finite = bool(np.all(np.isfinite(d_sb.qpos)))
                     max_disturb_m = max((float(np.linalg.norm(d_sb.qpos[qa : qa + 2] - xy0)) for qa, xy0 in init_xy.items()), default=0.0) if finite else 9.99
                     wall_ms = round((time.perf_counter() - t_dr0) * 1000.0, 2)
                     payload = {
                         "robot": spec["kind"], "reachable": bool(safe_table and finite and max_disturb_m < 0.05 and err < 0.015),
-                        "safe_above_table": safe_table, "collision": "table_contact" if table_hit else ("z_floor" if not safe_table else None),
+                        "safe_above_table": safe_table, "collision": col_reason,
                         "ik_err_mm": round(err * 1000.0, 2), "safe": bool(safe_table and finite and max_disturb_m < 0.05),
                         "wall_ms": wall_ms, "max_disturb_m": round(max_disturb_m, 4),
                     }

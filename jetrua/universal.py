@@ -36,7 +36,7 @@ def _want_webp() -> bool:
 
 
 def _vlm_calls(br: Brain) -> int:
-    return 0 if str(br.last_usage.get("source") or "mock") in ("mock", "llm-error", "ultra-error") else 1
+    return 0 if str(br.last_usage.get("source") or "mock") in ("mock", "direct", "llm-error", "ultra-error") else 1
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -122,6 +122,262 @@ class RunResult:
     task: str
     priors_residual_mm: list[float] = field(default_factory=lambda: [0.0, 0.0])
     details: str = ""
+
+
+@dataclass(frozen=True)
+class _UnivCfg:
+    jaw_min: float = 0.0
+    jaw_max: float = 0.040
+    stall_delta: float = 0.002
+    is_linear_jaw: bool = True
+    open_jaw_offset_m: float = 0.0
+
+
+class _ObsEnvProxy:
+    def __init__(self, obs_fn: Any) -> None:
+        self._obs_fn = obs_fn
+
+    def observe(self) -> dict[str, Any]:
+        raw = self._obs_fn() or {}
+        top = raw.get("top_rgb")
+        if top is None:
+            top = raw.get("top_cam")
+        return {"top_rgb": top}
+
+
+class UniversalRoboBackend:
+    """Robot-agnostic `robo.*` execution spine for 6-DoF Mink embodiments (reBot, YAM, OpenUSD, URDF, MJCF)."""
+
+    def __init__(
+        self, model: mujoco.MjModel, data: mujoco.MjData, tcp_site: str, arm_joints: list[str] | tuple[str, ...],
+        solve_ik_fn: Any, move_fn: Any, obs_fn: Any, grip_qadr: int | None = None,
+        grip_open: float = 0.040, grip_close: float = 0.0, z_floor_m: float = 0.005,
+    ) -> None:
+        self.m, self.d_real = model, data
+        self.sid = model.site(tcp_site).id
+        self.arm_qadr = np.array([int(model.joint(n).qposadr[0]) for n in arm_joints], dtype=int)
+        self.n_arm = len(arm_joints)
+        self._arm_bids = {int(model.jnt_bodyid[model.joint(n).id]) for n in arm_joints}
+        for _ in range(2):
+            for b_i in range(model.nbody):
+                if int(model.body_parentid[b_i]) in self._arm_bids:
+                    self._arm_bids.add(b_i)
+        self._table_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "table")
+        self._bin_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "bin")
+        self._bin_qadr = (
+            int(model.jnt_qposadr[model.body_jntadr[self._bin_bid]])
+            if (self._bin_bid >= 0 and model.body_jntnum[self._bin_bid] > 0 and model.jnt_type[model.body_jntadr[self._bin_bid]] == mujoco.mjtJoint.mjJNT_FREE)
+            else None
+        )
+        self._free_bids = [int(model.jnt_bodyid[j]) for j in range(model.njnt) if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
+        self._free_qadr = [int(model.jnt_qposadr[j]) for j in range(model.njnt) if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
+        self.d_sandbox = mujoco.MjData(model)
+        self._solve_ik_fn, self._move_fn = solve_ik_fn, move_fn
+        self.env = _ObsEnvProxy(obs_fn)
+        self._grip_qadr = grip_qadr
+        self._grip_open, self._grip_close = float(grip_open), float(grip_close)
+        span = max(abs(self._grip_open - self._grip_close), 0.010)
+        self.cfg = _UnivCfg(jaw_min=0.0, jaw_max=span, stall_delta=max(0.0012, 0.06 * span), is_linear_jaw=True)
+        self._cur_jaw = span
+        self._jaw_closed_cmd = False
+        self._thin_rim_latched = False
+        self.z_floor_m = float(z_floor_m)
+        self._dynamic_keepouts: list[tuple[list[float], list[float], str]] = []
+        self._rgb_bin_pose: tuple[float, float, float] | None = None
+        self.grasp_history: list[dict[str, Any]] = []
+        self.last_receipt: dict[str, Any] = {}
+
+    def current_tcp_xyz(self) -> np.ndarray:
+        return self.d_real.site_xpos[self.sid].copy()
+
+    def jaw_value(self) -> float:
+        if self._grip_qadr is None:
+            return float(self._cur_jaw)
+        q_g = float(self.d_real.qpos[self._grip_qadr])
+        sign = 1.0 if self._grip_open >= self._grip_close else -1.0
+        return float(np.clip(sign * (q_g - self._grip_close), 0.0, self.cfg.jaw_max))
+
+    def _jaw_to_ctrl(self, jaw_val: float) -> float:
+        frac = float(np.clip(jaw_val / max(self.cfg.jaw_max, 1e-6), 0.0, 1.0))
+        return float(self._grip_close + frac * (self._grip_open - self._grip_close))
+
+    def is_holding(self, thin_rim: bool = False) -> bool:
+        if not self._jaw_closed_cmd:
+            return False
+        if self._grip_qadr is None:
+            return True
+        req = 0.0004 if (thin_rim or self._thin_rim_latched) else self.cfg.stall_delta
+        return bool(self.jaw_value() > req)
+
+    def set_obstacle_obbs(self, obbs: list[dict[str, Any]] | None, active_target: str | None = None) -> None:
+        self._dynamic_keepouts.clear()
+        self._rgb_bin_pose = None
+        if not obbs or str(active_target or "").lower() in ("bin", "tray", "green_tray", "green_bin"):
+            return
+        for o in obbs:
+            if o.get("kind") == "bin":
+                self._rgb_bin_pose = (float(o["xyz"][0]), float(o["xyz"][1]), float(o.get("yaw", 0.0)))
+                corners = o.get("corners_xy")
+                if isinstance(corners, list) and len(corners) == 4:
+                    for k in range(4):
+                        c0, c1 = corners[k], corners[(k + 1) % 4]
+                        self._dynamic_keepouts.append((
+                            [min(float(c0[0]), float(c1[0])) - 0.008, min(float(c0[1]), float(c1[1])) - 0.008, 0.0],
+                            [max(float(c0[0]), float(c1[0])) + 0.008, max(float(c0[1]), float(c1[1])) + 0.008, 0.036],
+                            "bin_wall",
+                        ))
+
+    def _preflight(self, q_arm: np.ndarray) -> tuple[bool, str]:
+        self.d_sandbox.qpos[:] = self.d_real.qpos[:]
+        for idx, qa in enumerate(self._free_qadr):
+            self.d_sandbox.qpos[qa : qa + 3] = np.array([-5.0 - 0.5 * idx, -5.0, 0.5])
+        if self._rgb_bin_pose is not None and self._bin_qadr is not None:
+            bx, by, byaw = self._rgb_bin_pose
+            self.d_sandbox.qpos[self._bin_qadr : self._bin_qadr + 7] = np.array([bx, by, 0.0, np.cos(0.5 * byaw), 0.0, 0.0, np.sin(0.5 * byaw)])
+        self.d_sandbox.qpos[self.arm_qadr] = q_arm
+        mujoco.mj_forward(self.m, self.d_sandbox)
+        p = self.d_sandbox.site_xpos[self.sid].copy()
+        if float(p[2]) < self.z_floor_m:
+            return False, "z_floor"
+        for lo, hi, tag in self._dynamic_keepouts:
+            if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2]:
+                return False, f"collision:{tag}"
+        for ci in range(int(self.d_sandbox.ncon)):
+            c = self.d_sandbox.contact[ci]
+            b1, b2 = int(self.m.geom_bodyid[c.geom1]), int(self.m.geom_bodyid[c.geom2])
+            if b1 not in self._arm_bids and b2 not in self._arm_bids:
+                continue
+            if self._bin_bid >= 0 and self._bin_bid in (b1, b2) and float(c.dist) < -0.0015:
+                return False, "collision:bin_wall"
+            if self._table_gid >= 0 and self._table_gid in (c.geom1, c.geom2) and float(c.dist) < -0.004:
+                return False, "collision:table"
+        return True, "ok"
+
+    def move_pose(
+        self, xyz: list[float] | np.ndarray, yaw: float = 0.0, pitch_deg: float | None = None,
+        jaw: float | None = None, speed: float | None = None, wrap_mod90: bool = False,
+    ) -> dict[str, Any]:
+        tgt = np.asarray(xyz, dtype=np.float64)
+        q_arm = self._solve_ik_fn(tgt, float(yaw))
+        ok_pf, reason = self._preflight(q_arm)
+        err = float(np.linalg.norm(self.d_sandbox.site_xpos[self.sid] - tgt))
+        if not ok_pf:
+            tcp = self.current_tcp_xyz()
+            self.last_receipt = {
+                "ok": False, "ik_err_mm": round(err * 1000.0, 2), "collision": reason,
+                "jaw_deg": round(self.jaw_value(), 4), "held": self.is_holding(), "tcp_xyz": [round(float(v), 4) for v in tcp],
+            }
+            return self.last_receipt
+        if jaw is None:
+            jaw_cmd = 0.0 if self._jaw_closed_cmd else self.jaw_value()
+        else:
+            jf = float(jaw)
+            if jf >= 1.0:
+                jaw_cmd = float(np.clip((jf - 6.0) / 52.0, 0.0, 1.0)) * self.cfg.jaw_max
+            else:
+                jaw_cmd = min(self.cfg.jaw_max, max(0.0, jf))
+            if jaw_cmd <= 0.15 * self.cfg.jaw_max:
+                self._jaw_closed_cmd = True
+            else:
+                self._jaw_closed_cmd = False
+                self._thin_rim_latched = False
+        self._cur_jaw = float(np.clip(jaw_cmd, 0.0, self.cfg.jaw_max))
+        self._move_fn(q_arm, self._jaw_to_ctrl(self._cur_jaw))
+        tcp = self.current_tcp_xyz()
+        real_err = float(np.linalg.norm(tcp - tgt))
+        self.last_receipt = {
+            "ok": bool(real_err <= 0.025), "ik_err_mm": round(real_err * 1000.0, 2),
+            "collision": None, "jaw_deg": round(self.jaw_value(), 4),
+            "held": self.is_holding(), "tcp_xyz": [round(float(v), 4) for v in tcp],
+        }
+        return self.last_receipt
+
+    def grasp_until_stall(self, thin_rim: bool = False) -> tuple[bool, float]:
+        self._jaw_closed_cmd = True
+        self._thin_rim_latched = bool(thin_rim)
+        self._cur_jaw = 0.0
+        self._move_fn(self.d_real.qpos[self.arm_qadr].copy(), self._jaw_to_ctrl(0.0))
+        stalled = self.jaw_value()
+        return self.is_holding(thin_rim=thin_rim), stalled
+
+    def open_jaw_to(self, deg: float | None = None) -> dict[str, Any]:
+        self._jaw_closed_cmd = False
+        self._thin_rim_latched = False
+        jv = self.cfg.jaw_max if deg is None else min(self.cfg.jaw_max, max(0.0, float(deg)))
+        self._cur_jaw = jv
+        self._move_fn(self.d_real.qpos[self.arm_qadr].copy(), self._jaw_to_ctrl(jv))
+        tcp = self.current_tcp_xyz()
+        self.last_receipt = {"ok": True, "collision": None, "jaw_deg": round(self.jaw_value(), 4), "held": False, "tcp_xyz": [round(float(v), 4) for v in tcp]}
+        return self.last_receipt
+
+    def pick(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, target_hint: str | None = None,
+             parallax: bool = True, parallax_mode: str = "two_stop", pitch: float | None = None, wrap_mod90: bool = True) -> tuple[bool, np.ndarray]:
+        tgt = np.asarray(xyz, dtype=np.float64).copy()
+        self.move_pose([tgt[0], tgt[1], max(0.13, float(tgt[2]) + 0.09)], yaw=yaw, jaw=self.cfg.jaw_max)
+        self.move_pose([tgt[0], tgt[1], max(0.020, float(tgt[2]))], yaw=yaw, jaw=self.cfg.jaw_max)
+        held, stalled = self.grasp_until_stall(thin_rim=(str(target_hint or "") in ("bin", "tray", "green_tray")))
+        self.move_pose([tgt[0], tgt[1], max(0.14, float(tgt[2]) + 0.10)], yaw=yaw, jaw=0.0)
+        tcp = self.current_tcp_xyz()
+        self.grasp_history.append({"held": bool(held), "stalled": float(stalled), "triangulated": False, "raw_xy": [float(tgt[0]), float(tgt[1])], "fk_xy": [float(tgt[0]), float(tgt[1])], "tcp_z": float(tcp[2])})
+        return bool(held), tgt
+
+    def place(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, stack_align: bool = False,
+              target_hint: str | None = None, pitch: float | None = None, wrap_mod90: bool = True) -> None:
+        tgt = np.asarray(xyz, dtype=np.float64).copy()
+        pz = max(0.056 if stack_align else 0.042, float(tgt[2]))
+        self.move_pose([tgt[0], tgt[1], max(0.14, pz + 0.09)], yaw=yaw, jaw=0.0)
+        self.move_pose([tgt[0], tgt[1], pz], yaw=yaw, jaw=0.0)
+        self.open_jaw_to(self.cfg.jaw_max)
+        self.move_pose([tgt[0], tgt[1], max(0.15, pz + 0.10)], yaw=yaw, jaw=self.cfg.jaw_max)
+
+    def push(self, start_xyz: np.ndarray, goal_xyz: np.ndarray, yaw: float = 0.0) -> None:
+        s, g = np.asarray(start_xyz, dtype=np.float64), np.asarray(goal_xyz, dtype=np.float64)
+        u = g[:2] - s[:2]
+        u = u / max(float(np.linalg.norm(u)), 1e-4)
+        p0 = s[:2] - 0.04 * u
+        zp = max(0.020, float(s[2]))
+        self.move_pose([p0[0], p0[1], zp + 0.08], yaw=yaw, jaw=0.0)
+        self.move_pose([p0[0], p0[1], zp], yaw=yaw, jaw=0.0)
+        self.move_pose([g[0], g[1], zp], yaw=yaw, jaw=0.0)
+        self.move_pose([g[0], g[1], zp + 0.08], yaw=yaw, jaw=self.cfg.jaw_max)
+
+    def pull(self, start_xyz: np.ndarray, goal_xyz: np.ndarray, yaw: float = 0.0, pitch: float | None = None) -> bool:
+        s, g = np.asarray(start_xyz, dtype=np.float64), np.asarray(goal_xyz, dtype=np.float64)
+        zp = max(0.020, float(s[2]))
+        self.move_pose([s[0], s[1], zp + 0.08], yaw=yaw, jaw=self.cfg.jaw_max)
+        self.move_pose([s[0], s[1], zp], yaw=yaw, jaw=self.cfg.jaw_max)
+        held, _ = self.grasp_until_stall()
+        self.move_pose([g[0], g[1], zp], yaw=yaw, jaw=0.0)
+        self.open_jaw_to(self.cfg.jaw_max)
+        self.move_pose([g[0], g[1], zp + 0.08], yaw=yaw, jaw=self.cfg.jaw_max)
+        return held
+
+    def run_policy_code(
+        self, code: str, eyes: Any, workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]],
+        replan_fn: Any = None,
+    ) -> tuple[bool, str, dict[str, Any]]:
+        from reflex.dsl import execute_policy_code
+
+        p0_free = {bid: self.d_real.xpos[bid].copy() for bid in self._free_bids if float(self.d_real.xpos[bid][0]) > -1.0}
+        top = self.env.observe().get("top_rgb")
+        obs_obbs = eyes.extract_top_obbs(top) if (eyes is not None and top is not None) else []
+        self.set_obstacle_obbs(obs_obbs, active_target=None)
+        res = execute_policy_code(code, self, eyes=eyes, workspace_bounds=workspace_bounds, init_obbs=obs_obbs)
+        self.set_obstacle_obbs(None)
+        if (res.get("escalated") or res.get("misses", 0) > 0) and callable(replan_fn):
+            new_dag = replan_fn(res)
+            if isinstance(new_dag, dict) and new_dag.get("code"):
+                return self.run_policy_code(str(new_dag["code"]), eyes, workspace_bounds, replan_fn=None)
+        if res.get("escalated"):
+            return False, f"escalated:{res.get('escalate_reason', '')}", res
+        moved_dz = max((float(self.d_real.xpos[b][2] - p0[2]) for b, p0 in p0_free.items()), default=0.0)
+        moved_dxy = max((float(np.linalg.norm(self.d_real.xpos[b][:2] - p0[:2])) for b, p0 in p0_free.items()), default=0.0)
+        if self.grasp_history:
+            ok = any(bool(g.get("held")) for g in self.grasp_history) or moved_dz > 0.020 or moved_dxy > 0.025
+        else:
+            ok = bool(self.last_receipt.get("ok", True))
+        tcp_l = [round(float(v), 3) for v in self.current_tcp_xyz()]
+        return ok, f"code_exec ok={ok} tcp={tcp_l} dz={moved_dz:.3f} dxy={moved_dxy:.3f}", res
 
 
 class BimanualYAMArena:
@@ -295,16 +551,73 @@ class BimanualYAMArena:
         ok = (ok_l if "L" in active_arms else not ok_l) and (ok_r if "R" in active_arms else not ok_r)
         return ok, f"dc={dc:.3f} dg={dg:.3f}"
 
+    def _make_robo_backend(self, step_fn: Any = None) -> tuple[UniversalRoboBackend, Eyes]:
+        r_home_q = np.array([0.100, 1.0, 1.3, -1.5, 0.0, 0.100], dtype=np.float64)
+        mink = _mink()
+        m, sid = self.model, self.model.site("L_grasp_site").id
+        r_dofs = [int(m.joint(n).dofadr[0]) for n in self.r_jnt]
+        freeze_l = sorted(set(self._freeze_dofs) | set(r_dofs))
+
+        def _solve_l(tgt_xyz: np.ndarray, yaw: float = 0.0) -> np.ndarray:
+            cfg = mink.Configuration(m)
+            cfg.update(_clip_qpos(m, self.data.qpos))
+            ft = mink.FrameTask("L_grasp_site", "site", position_cost=1.0, orientation_cost=0.02, lm_damping=1e-4)
+            ft.set_target(mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(_rot_z_down(float(np.rad2deg(yaw)), _YAM_R_DOWN)), np.asarray(tgt_xyz, dtype=np.float64)))
+            pt = mink.PostureTask(m, cost=1e-4)
+            pt.set_target_from_configuration(cfg)
+            fr, lim = mink.DofFreezingTask(m, dof_indices=freeze_l), [mink.ConfigurationLimit(m)]
+            for _ in range(60):
+                cfg.integrate_inplace(mink.solve_ik(cfg, [ft, pt], dt=0.05, solver="daqp", damping=1e-3, limits=lim, constraints=[fr]), 0.05)
+                if float(np.linalg.norm(cfg.data.site_xpos[sid] - tgt_xyz)) < 0.0012:
+                    break
+            return np.array([cfg.q[m.joint(n).qposadr[0]] for n in self.l_jnt], dtype=np.float64)
+
+        def _move_l(q_l: np.ndarray, g_l: float) -> None:
+            self._move_smooth(q_l, g_l, r_home_q, 0.037, n_steps=34, settle=18, step_fn=step_fn)
+
+        cid = m.camera("top_cam").id
+        eyes = Eyes({"width": self.width, "height": self.height, "top_pos": self.data.cam_xpos[cid], "top_rot": self.data.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
+        grip_qa = int(m.jnt_qposadr[m.actuator_trnid[6, 0]])
+        return UniversalRoboBackend(m, self.data, "L_grasp_site", self.l_jnt, _solve_l, _move_l, self.observe, grip_qadr=grip_qa, grip_open=0.037, grip_close=0.0), eyes
+
     def run_closed_loop(
         self, task: str | None = None, seed: int = 0, do_reset: bool = True,
         step_fn: Any = None, observe_fn: Any = None, phase_fn: Any = None,
-        dag: dict[str, Any] | None = None, prompt: str = "",
+        dag: dict[str, Any] | None = None, prompt: str = "", replan_fn: Any = None,
     ) -> tuple[bool, float, str]:
-        """RGB-only closed-loop bimanual pick-and-place using mink QP IK and wrist-cam centering."""
+        """RGB-only closed-loop bimanual pick-and-place, custom DAG steps, or `robo.*` Python policy."""
         if task is not None:
             self.task = task if task in ("packing", "shape_sorting") else "packing"
         if do_reset:
             self.reset(seed=seed)
+        if isinstance(dag, dict) and dag.get("code"):
+            ub, eyes_y = self._make_robo_backend(step_fn=step_fn)
+            ok_c, msg_c, _ = ub.run_policy_code(str(dag["code"]), eyes_y, ((0.05, -0.28, 0.005), (0.36, 0.28, 0.28)), replan_fn=replan_fn)
+            return ok_c, round(self.ctrl_steps * 0.02, 2), msg_c
+        steps_y = list((dag or {}).get("steps") or [])
+        if steps_y and (
+            any(s.get("op") in ("move", "pose", "inspect", "push", "sweep", "pull") or s.get("stack_align") for s in steps_y)
+            or (len(steps_y) == 1 and steps_y[0].get("op") == "pick")
+        ):
+            ub, eyes_y = self._make_robo_backend(step_fn=step_fn)
+            for st in steps_y:
+                op = str(st.get("op") or "")
+                xyz = np.asarray(st.get("xyz") or [0.22, 0.0, 0.12], dtype=np.float64)
+                yaw = float(st.get("yaw", 0.0))
+                if op in ("move", "pose"):
+                    ub.move_pose(xyz, yaw=yaw, jaw=st.get("jaw_val"))
+                elif op == "inspect":
+                    ub.move_pose([xyz[0], xyz[1], max(0.13, float(xyz[2]))], yaw=yaw)
+                elif op == "pick":
+                    ub.pick(xyz, yaw=yaw, eyes=eyes_y, target_hint=st.get("target"))
+                elif op == "place":
+                    ub.place(xyz, yaw=yaw, eyes=eyes_y, stack_align=bool(st.get("stack_align", False)))
+                elif op in ("push", "sweep"):
+                    ub.push(xyz, np.asarray(st.get("goal_xyz") or [xyz[0] + 0.06, xyz[1], xyz[2]], dtype=np.float64), yaw=yaw)
+                elif op == "pull":
+                    ub.pull(xyz, np.asarray(st.get("goal_xyz") or [xyz[0] - 0.06, xyz[1], xyz[2]], dtype=np.float64), yaw=yaw)
+            ok_s = bool(ub.last_receipt.get("ok", True))
+            return ok_s, round(self.ctrl_steps * 0.02, 2), f"dag_steps={len(steps_y)} tcp={[round(float(v), 3) for v in ub.current_tcp_xyz()]}"
         obs0 = observe_fn() if observe_fn is not None else None
         top_rgb = obs0["top_rgb"] if obs0 is not None else None
         if top_rgb is None:
@@ -417,19 +730,20 @@ class RebotArena:
         }
         return {k: _project_pixel(uv[0], uv[1], self.width, self.height, cpos, crot, fovy, 0.020) for k, m in masks.items() if (uv := _contour_uv(m, 60.0)) is not None}
 
-    def solve_mink(self, target_xyz: np.ndarray | list[float]) -> np.ndarray:
+    def solve_mink(self, target_xyz: np.ndarray | list[float], yaw_override: float | None = None) -> np.ndarray:
         """Solve 6-DoF mink QP IK (solver='daqp') for `grasp_site` pointing downward."""
         mink = _mink()
         m, tgt = self.model, np.asarray(target_xyz, dtype=np.float64)
         q0 = _clip_qpos(m, self.data.qpos)
-        yaw = float(np.arctan2(tgt[1], max(tgt[0], 0.05)))
-        for n, v in zip(self.arm_jnt, (yaw, -1.8, -1.5, 1.0, 0.0, yaw)):
+        pan_yaw = float(np.arctan2(tgt[1], max(tgt[0], 0.05)))
+        ee_yaw = pan_yaw if yaw_override is None else float(yaw_override)
+        for n, v in zip(self.arm_jnt, (pan_yaw, -1.8, -1.5, 1.0, 0.0, ee_yaw)):
             jid = m.joint(n).id
             q0[m.joint(n).qposadr[0]] = np.clip(v, m.jnt_range[jid, 0] + 1e-4, m.jnt_range[jid, 1] - 1e-4)
         cfg = mink.Configuration(m)
         cfg.update(q0)
         ft = mink.FrameTask("grasp_site", "site", position_cost=1.0, orientation_cost=0.5, lm_damping=1e-3)
-        ft.set_target(mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(_rot_z_down(float(np.rad2deg(yaw)), _REBOT_R_DOWN)), tgt))
+        ft.set_target(mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(_rot_z_down(float(np.rad2deg(ee_yaw)), _REBOT_R_DOWN)), tgt))
         pt = mink.PostureTask(m, cost=1e-3)
         pt.set_target_from_configuration(cfg)
         fr, lim, sid = mink.DofFreezingTask(m, dof_indices=self._freeze_dofs), [mink.ConfigurationLimit(m)], m.site("grasp_site").id
@@ -471,17 +785,35 @@ class RebotArena:
         ok = all(by_c[t] for t in targets if t in by_c) and all(not by_c[o] for o in ("red", "blue") if o not in targets)
         return ok, f"red={pr.round(3).tolist()} blue={pb.round(3).tolist()}"
 
+    def _make_robo_backend(self, step_fn: Any = None) -> tuple[UniversalRoboBackend, Eyes]:
+        def _solve_rb(tgt_xyz: np.ndarray, yaw: float = 0.0) -> np.ndarray:
+            return self.solve_mink(tgt_xyz, yaw_override=(None if abs(yaw) < 1e-6 else yaw))
+
+        def _move_rb(q_a: np.ndarray, g_v: float) -> None:
+            self._move_smooth(q_a, g_v, 32, 8, step_fn)
+
+        cid = self.model.camera("top_cam").id
+        eyes = Eyes({"width": self.width, "height": self.height, "top_pos": self.data.cam_xpos[cid], "top_rot": self.data.cam_xmat[cid].reshape(3, 3), "top_quat": self.model.cam_quat[cid], "top_fovy": float(self.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
+        grip_qa = int(self.model.jnt_qposadr[self.model.actuator_trnid[6, 0]])
+        return UniversalRoboBackend(self.model, self.data, "grasp_site", self.arm_jnt, _solve_rb, _move_rb, self.observe, grip_qadr=grip_qa, grip_open=0.042, grip_close=0.002), eyes
+
     def run_closed_loop(
         self, seed: int = 0, do_reset: bool = True, step_fn: Any = None, phase_fn: Any = None,
-        targets: tuple[str, ...] = ("red", "blue"), dag: dict[str, Any] | None = None,
+        targets: tuple[str, ...] = ("red", "blue"), dag: dict[str, Any] | None = None, replan_fn: Any = None,
     ) -> tuple[bool, float, str]:
-        """RGB-only closed-loop execution of Turn-0 DAG ops (`pick`, `place`/stack, `move`, `push`, `inspect`) or tray sort."""
+        """RGB-only closed-loop execution of `robo.*` code, Turn-0 DAG ops, or tray sort."""
         if do_reset:
             self.reset(seed=seed)
+        if isinstance(dag, dict) and dag.get("code"):
+            ub, eyes_r = self._make_robo_backend(step_fn=step_fn)
+            ok_c, msg_c, _ = ub.run_policy_code(str(dag["code"]), eyes_r, ((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)), replan_fn=replan_fn)
+            if targets and self.check_success(targets=targets)[0]:
+                ok_c = True
+            return ok_c, round(self.ctrl_steps * 0.02, 2), msg_c
         det = self.detect_targets_from_rgb()
         steps = list((dag or {}).get("steps") or [])
         has_custom_dag = bool(steps) and any(
-            s.get("op") in ("move", "push", "sweep", "inspect")
+            s.get("op") in ("move", "pose", "push", "sweep", "inspect")
             or s.get("stack_align")
             or (s.get("op") == "place" and str(s.get("target") or "") not in ("bin", "tray", "goal", ""))
             for s in steps
@@ -515,8 +847,8 @@ class RebotArena:
                     self._move_smooth(q_p, 0.042, 20, 8, step_fn)
                     self._move_smooth(self.solve_mink([xyz[0], xyz[1], 0.16]), 0.042, 26, 6, step_fn)
                     cur_grip, last_goal = 0.042, np.array([xyz[0], xyz[1], pz])
-                elif op == "move":
-                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], float(xyz[2])]), cur_grip, 34, 8, step_fn)
+                elif op in ("move", "pose"):
+                    self._move_smooth(self.solve_mink([xyz[0], xyz[1], float(xyz[2])], yaw_override=st.get("yaw")), cur_grip, 34, 8, step_fn)
                     last_goal = xyz.copy()
                 elif op in ("push", "sweep"):
                     g = np.asarray(st.get("goal_xyz") or [xyz[0] + 0.08, xyz[1], 0.022], dtype=np.float64)
@@ -1189,20 +1521,22 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
         ren.close()
     cid = m.camera(top_cam).id
     br = brain or Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json")
-    eyes = Eyes({"width": 320, "height": 240, "top_pos": d.cam_xpos[cid], "top_rot": d.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"])
+    ws_custom = ((0.06, -0.30, 0.005), (0.45, 0.30, 0.30))
+    eyes = Eyes({"width": 320, "height": 240, "top_pos": d.cam_xpos[cid], "top_rot": d.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"], workspace_bounds=((0.06, 0.45), (-0.30, 0.30)))
     obbs = eyes.extract_top_obbs(top_rgb)
     jpg, oj = eyes.build_turn0_packet(top_rgb, wrist_rgb, obbs, use_webp=_want_webp())
-    dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
+    dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=ws_custom)
     eyes.resolve_step_boxes(dag, obbs, top_rgb=top_rgb)
     calls = _vlm_calls(br)
     if is_noop_instruction(instruction):
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} noop_instruction")
-    steps = [s for s in dag.get("steps", []) if s.get("op") in ("pick", "place", "move", "push", "sweep", "inspect")]
-    if not steps and not obbs:
+    has_code = bool(dag.get("code"))
+    steps = [s for s in dag.get("steps", []) if s.get("op") in ("pick", "place", "move", "pose", "push", "sweep", "inspect")]
+    if not has_code and not steps and not obbs:
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], "target_not_detected_from_rgb")
-    if not steps and calls == 0:
+    if not has_code and not steps and calls == 0:
         steps = [{"op": "pick", "target": obbs[0]["color"], "xyz": obbs[0]["xyz"]}]
-    if not steps:
+    if not has_code and not steps:
         return RunResult(False, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], "empty_vlm_plan")
     grip_jnts = [m.joint(i).name for i in range(m.njnt) if m.joint(i).name and ("grip" in m.joint(i).name.lower() or "finger" in m.joint(i).name.lower())]
     freeze_dofs, sid = _collect_freeze_dofs(m), m.site(tcp_site).id
@@ -1228,12 +1562,12 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
                 jid = m.joint(n).id
                 q0[m.joint(n).qposadr[0]] = np.clip(seed_vals[idx], m.jnt_range[jid, 0] + 1e-4, m.jnt_range[jid, 1] - 1e-4) if m.jnt_limited[jid] else seed_vals[idx]
         cfg.update(q0)
-        ft, pt = mink.FrameTask(tcp_site, "site", position_cost=1.0, orientation_cost=0.0, lm_damping=1e-3), mink.PostureTask(m, cost=1e-2)
+        ft, pt = mink.FrameTask(tcp_site, "site", position_cost=1.0, orientation_cost=0.0, lm_damping=1e-4), mink.PostureTask(m, cost=1e-4)
         pt.set_target(q0)
         constraints, limits = ([mink.DofFreezingTask(m, dof_indices=freeze_dofs)] if freeze_dofs else None), [mink.ConfigurationLimit(m)]
-        for _ in range(50):
+        for _ in range(55):
             ft.set_target(mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(cfg.data.site_xmat[sid].reshape(3, 3)), np.asarray(xyz, dtype=np.float64)))
-            cfg.integrate_inplace(np.clip(mink.solve_ik(cfg, [ft, pt], dt=0.05, solver="daqp", damping=1e-2, limits=limits, constraints=constraints), -3.0, 3.0), 0.05)
+            cfg.integrate_inplace(np.clip(mink.solve_ik(cfg, [ft, pt], dt=0.05, solver="daqp", damping=1e-3, limits=limits, constraints=constraints), -3.0, 3.0), 0.05)
             if float(np.linalg.norm(cfg.data.site_xpos[sid] - xyz)) < 0.0015:
                 break
         return np.array([cfg.q[m.joint(n).qposadr[0]] for n in arm_jnts], dtype=np.float64)
@@ -1250,19 +1584,40 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
         for i in range(1, n_steps + 1):
             s = 0.5 - 0.5 * np.cos(np.pi * i / n_steps)
             d.ctrl[:] = (1.0 - s) * c0 + s * c1
-            mujoco.mj_step(m, d, nstep=3)
+            mujoco.mj_step(m, d, nstep=5)
             stride[0] += 1
             if callable(frame_cb) and stride[0] % 15 == 0:
                 frame_cb(m, d, top_cam, w_cam)
-        for _ in range(25):
+        for _ in range(40):
             d.ctrl[:] = c1
-            mujoco.mj_step(m, d, nstep=3)
+            mujoco.mj_step(m, d, nstep=5)
             stride[0] += 1
             if callable(frame_cb) and stride[0] % 15 == 0:
                 frame_cb(m, d, top_cam, w_cam)
 
     if callable(frame_cb):
         frame_cb(m, d, top_cam, w_cam)
+
+    if has_code:
+        def _obs_custom() -> dict[str, Any]:
+            r_obs = mujoco.Renderer(m, 240, 320)
+            try:
+                r_obs.update_scene(d, camera=top_cam)
+                return {"top_rgb": r_obs.render().copy()}
+            finally:
+                r_obs.close()
+
+        grip_qa_c = int(m.joint(grip_jnts[0]).qposadr[0]) if grip_jnts else None
+        ub_c = UniversalRoboBackend(
+            m, d, tcp_site, arm_jnts,
+            lambda tgt, _y=0.0: solve_ik(tgt),
+            lambda qa, gv: step_to(qa, gv, n_steps=50),
+            _obs_custom, grip_qadr=grip_qa_c, grip_open=grip_open, grip_close=grip_close,
+        )
+        ok_c, msg_c, _ = ub_c.run_policy_code(str(dag["code"]), eyes, ws_custom)
+        if callable(frame_cb):
+            frame_cb(m, d, top_cam, w_cam)
+        return RunResult(ok_c, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} {msg_c}")
 
     cur_grip = grip_open
     p0_map: dict[int, np.ndarray] = {}
@@ -1297,7 +1652,7 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
             step_to(q_pl, grip_open, n_steps=45)
             cur_grip = grip_open
             step_to(solve_ik(np.array([tx, ty, pz + 0.10])), grip_open, n_steps=50)
-        elif op == "move":
+        elif op in ("move", "pose"):
             step_to(solve_ik(np.array([tx, ty, tz])), cur_grip, n_steps=60)
         elif op in ("push", "sweep"):
             gxyz = np.array(st.get("goal_xyz") or [tx + 0.08, ty, tz], dtype=np.float64)
@@ -1382,10 +1737,11 @@ class Harness:
             env.task = "shape_sorting" if "sort" in low else "packing"
             obs = env.reset(seed=seed)
             cid = env.model.camera("top_cam").id
-            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0})
+            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
             obbs = eyes.extract_top_obbs(obs["top_cam"])
-            jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs)
-            dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan)
+            jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs, use_webp=_want_webp())
+            dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.05, -0.28, 0.005), (0.36, 0.28, 0.28)))
+            eyes.resolve_step_boxes(dag, obbs, top_rgb=obs["top_cam"])
             if is_noop_instruction(instruction):
                 return RunResult(False, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], "noop_instruction")
             ok, sim_s, details = env.run_closed_loop(task=env.task, seed=seed, do_reset=False, dag=dag, prompt=instruction)
@@ -1430,8 +1786,18 @@ class Harness:
                     extra[0] += _vlm_calls(self.brain); extra[1] += tok2
                     return eyes.resolve_step_boxes(d2, o_now, top_rgb=obs_now["top_rgb"])
                 replan_cb = _replan
-            res = Spine(env).execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"], replan_fn=replan_cb)
+            sp_s = Spine(env)
+            res = sp_s.execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"], replan_fn=replan_cb)
             ok, msg = env.check_success()
+            is_motion_only = (
+                not ok
+                and instruction not in TASKS
+                and not any(w in low for w in ("pick", "place", "put", "stack", "sort", "sweep", "push", "pull", "grasp", "bin", "tray"))
+                and bool(dag.get("code") or (dag.get("steps") and all(s.get("op") in ("move", "pose", "inspect") for s in dag["steps"])))
+            )
+            if is_motion_only:
+                ok = bool(not res.get("escalated") and sp_s.last_receipt.get("ok", True))
+                msg = f"pose_exec ok={ok} tcp={sp_s.last_receipt.get('tcp_xyz')}"
             self.brain.update_priors_sync(ok, res, obbs)
             sim_s = round(env.ctrl_steps * 0.02, 2)
             return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], f"{msg} sim_s={sim_s}")

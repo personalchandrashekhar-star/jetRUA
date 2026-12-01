@@ -382,3 +382,79 @@ def test_redteam_50hz_lerobot_mcp_schema_and_usd_camera_parsing(tmp_path: Path) 
     m_u = spec_u["model"]
     assert spec_u["top_cam"] == "my_top_cam"
     assert any(int(m_u.geom_contype[g]) >= 1 and "link_" in (m_u.body(m_u.geom_bodyid[g]).name or "") for g in range(m_u.ngeom))
+
+
+def test_universal_robo_policy_all_embodiments_lerobot_grasp_and_mcp_annotations(tmp_path: Path) -> None:
+    import ast
+    from jetrua.mcp_server import TOOLS
+    from jetrua.universal import BimanualYAMArena, RebotArena
+
+    # 1. MCP TOOLS declare all 4 boolean annotations as explicit AST dict literals
+    mcp_src = (ROOT / "jetrua" / "mcp_server.py").read_text()
+    mcp_ast = ast.parse(mcp_src)
+    tools_assign = next(n for n in mcp_ast.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "TOOLS" for t in n.targets))
+    assert isinstance(tools_assign.value, ast.List) and len(tools_assign.value.elts) == len(TOOLS)
+    req_hints = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+    for tool_dict in TOOLS:
+        ann = tool_dict["annotations"]
+        assert set(ann) == req_hints and all(type(v) is bool for v in ann.values())
+
+    # 2. Universal `robo.pose` policy executes across RebotArena, BimanualYAMArena, OpenUSD, and SO-101 without touching cubes
+    hover_dag = {"task": "hover_only", "code": "robo.pose([0.25, 0.0, 0.15])", "steps": []}
+
+    rb = RebotArena(width=320, height=240)
+    try:
+        rb.reset(seed=0)
+        pr0 = rb.data.xpos[rb.model.body("cube_red").id].copy()
+        ok_rb, _, _ = rb.run_closed_loop(do_reset=False, dag=hover_dag)
+        tcp_rb = rb.data.site_xpos[rb.model.site("grasp_site").id]
+        assert ok_rb is True and float(np.linalg.norm(tcp_rb - [0.25, 0.0, 0.15])) < 0.015
+        assert float(np.linalg.norm(rb.data.xpos[rb.model.body("cube_red").id] - pr0)) < 0.005
+    finally:
+        rb.close()
+
+    ym = BimanualYAMArena(width=320, height=240)
+    try:
+        ym.reset(seed=0)
+        pb0 = ym.data.xpos[ym.model.body("pack_b").id].copy()
+        ok_ym, _, _ = ym.run_closed_loop(do_reset=False, dag=hover_dag)
+        tcp_ym = ym.data.site_xpos[ym.model.site("L_grasp_site").id]
+        assert ok_ym is True and float(np.linalg.norm(tcp_ym - [0.25, 0.0, 0.15])) < 0.015
+        assert float(np.linalg.norm(ym.data.xpos[ym.model.body("pack_b").id] - pb0)) < 0.005
+        ok_step, _, _ = ym.run_closed_loop(do_reset=True, dag={"task": "hover_step", "steps": [{"op": "move", "xyz": [0.22, 0.06, 0.14]}]})
+        assert ok_step is True
+    finally:
+        ym.close()
+
+    usda_6 = tmp_path / "hover6.usda"
+    usda_6.write_text('#usda 1.0\ndef Xform "World" {\n' + "\n".join(f'  def PhysicsRevoluteJoint "j{i}" {{}}' for i in range(1, 7)) + "\n}\n")
+    h_u = jetrua.Harness.from_robot(usda_6)
+    try:
+        r_u = h_u.run(json.dumps(hover_dag))
+        assert r_u.success is True and r_u.vlm_calls == 0
+    finally:
+        h_u.close()
+
+    # 3. LeRobotAdapter running low-level `robo.pose + robo.grasp` records grasp_history & reports actions_dispatched_hw_held
+    class _StallGraspBot:
+        def __init__(self) -> None:
+            self.q = {"shoulder_pan.pos": 0.0, "shoulder_lift.pos": -90.0, "elbow_flex.pos": 90.0, "wrist_flex.pos": 65.0, "wrist_roll.pos": 0.0, "gripper.pos": 45.0}
+
+        def get_joint_positions(self) -> dict[str, float]:
+            return dict(self.q)
+
+        def get_observation(self) -> dict[str, object]:
+            return {**self.q, "top": np.zeros((240, 320, 3), np.uint8), "wrist": np.zeros((240, 320, 3), np.uint8)}
+
+        def send_action(self, action: dict[str, float]) -> dict[str, float]:
+            for k, v in action.items():
+                self.q[k] = max(22.0, float(v)) if k == "gripper.pos" else float(v)
+            return action
+
+    h_hw = jetrua.Harness.from_lerobot(_StallGraspBot(), dry_run=False, allow_replan=False)
+    h_hw.brain.priors_path = tmp_path / "hw_grasp_priors.json"
+    try:
+        r_hw = h_hw.run('robo.pose([0.22, 0.0, 0.05], jaw=58.0)\nrobo.grasp()')
+        assert r_hw.success is True and "actions_dispatched_hw_held" in r_hw.details
+    finally:
+        h_hw.close()

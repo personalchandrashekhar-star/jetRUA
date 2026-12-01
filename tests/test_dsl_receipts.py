@@ -290,3 +290,66 @@ def test_lightweight_parallel_rollout_grabcut_webp_and_joint_sag_priors(tmp_path
         assert len(p_sag["active"]["joint_sag_rad"]) == 5 and p_sag["active"]["joint_sag_rad"][1] > 0.01
     finally:
         env.close()
+
+
+def test_redteam_rim_grasp_open_air_held_volumetric_bin_and_str_bombs() -> None:
+    import json
+    from jetrua.mcp_server import handle_rpc
+
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        obs = env.reset(seed=0)
+        cid = env.top_cam_id
+        eyes = Eyes({**env.nominal_cameras(), "top_pos": env.data.cam_xpos[cid].copy(), "top_rot": env.data.cam_xmat[cid].reshape(3, 3)})
+        spine = Spine(env)
+
+        # 1. Open jaw in empty air MUST report held=False in both move_pose and robo.state()
+        r_air = spine.move_pose([0.22, 0.0, 0.12], jaw=58.0)
+        assert r_air["ok"] is True and r_air["held"] is False
+        res_st = execute_policy_code('s = robo.state()\nassert s["held"] is False', spine, eyes=eyes)
+        assert res_st["escalated"] is False
+
+        # 2. Standalone Spine.move_pose & MCP jetrua_dryrun_12ms catch volumetric open-jaw bin wall collisions
+        obs_mcp = json.loads(handle_rpc({"id": 1, "method": "tools/call", "params": {"name": "jetrua_observe", "arguments": {"robot": "so101", "seed": 0}}})["result"]["content"][0]["text"])
+        b_mcp = next(o for o in obs_mcp["obbs"] if o["kind"] == "bin")
+        bx, by = b_mcp["xyz"][:2]
+        sp_auto = Spine(env)
+        r_vol = sp_auto.move_pose([bx, by - 0.044, 0.018], yaw=1.57, jaw=58.0)
+        assert r_vol["ok"] is False and r_vol["collision"] == "collision:bin_wall"
+        for qa in sp_auto._sandbox_free_qadr:
+            assert float(sp_auto.d_sandbox.qpos[qa]) <= -5.0
+
+        dr_mcp = json.loads(handle_rpc({"id": 2, "method": "tools/call", "params": {"name": "jetrua_dryrun_12ms", "arguments": {"robot": "so101", "xyz": [bx, by - 0.044, 0.018], "yaw": 1.57, "jaw": 58.0, "seed": 0}}})["result"]["content"][0]["text"])
+        assert dr_mcp["safe"] is False and dr_mcp["reachable"] is False and dr_mcp["collision"] == "collision:bin_wall"
+
+        # 3. robo.find("bin") -> robo.pose(rim_xyz) -> robo.grasp(thin_rim=True) succeeds & records grasp_history
+        code_rim = (
+            'b = robo.find("bin")\n'
+            'r = robo.pose(b["rim_xyz"], yaw=b["rim_yaw"], jaw=58.0)\n'
+            'assert r["ok"] is True\n'
+            'g = robo.grasp(thin_rim=True)\n'
+            'assert g["held"] is True\n'
+        )
+        res_rim = spine.execute_dag({"task": "rim_hold", "code": code_rim}, eyes=eyes)
+        assert res_rim["escalated"] is False and len(res_rim["grasp_history"]) == 1
+        assert res_rim["grasp_history"][0]["held"] is True and res_rim["ep_cam_delta"] == [0.0, 0.0]
+
+        # 4. String/list doubling, .replace(), +=, f-string, %, sum(..., []), := & nested print memory bombs blocked
+        for ast_bad in ('s = "x" * 256\ns = s.replace("x", s)', "if (x := 1):\n    pass"):
+            with pytest.raises(ValueError):
+                validate_policy_ast(ast_bad)
+        t0 = time.perf_counter()
+        for rt_bomb in (
+            "s = [0] * 256\nfor _ in range(18):\n    s = s + s",
+            's = "x" * 256\nfor _ in range(18):\n    s += s',
+            's = "x" * 256\nfor _ in range(10):\n    s = f"{s}{s}"',
+            's = "x" * 256\nfor _ in range(10):\n    s = "%s%s" % (s, s)',
+            "s = [0] * 128\nx = sum([s, s, s, s, s], [])",
+            's = "x" * 200\nfor _ in range(6):\n    s = [s, s]\nprint(s)',
+            "b = 10 ** 9\nx = 2 ** b",
+        ):
+            r_b = execute_policy_code(rt_bomb, spine)
+            assert r_b["escalated"] is True
+        assert time.perf_counter() - t0 < 1.0
+    finally:
+        env.close()

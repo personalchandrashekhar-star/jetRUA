@@ -150,7 +150,7 @@ class Eyes:
                             sd = max(float(np.linalg.norm(self.top_pixel_to_xy(*sb[1]) - self.top_pixel_to_xy(*sb[0]))), float(np.linalg.norm(self.top_pixel_to_xy(*sb[2]) - self.top_pixel_to_xy(*sb[1]))))
                             if sd <= 0.062:
                                 obbs.append(self._mk_obb(str(idx), color, "cube", srect, sa, self.top_pixel_to_xy(*srect[0], z_plane=0.0175))); idx += 1
-                is_cube = area < a_cube and max_dim_m <= 0.062 and p80_sat > 125.0
+                is_cube = area < a_cube and max_dim_m <= 0.062 and p80_sat > 95.0
                 kind = "cube" if is_cube else ("bin" if color == "green" else ("zone" if (area >= 950.0 * s_area or max_dim_m > 0.062) else "object"))
                 if kind == "zone":
                     xy = self.top_pixel_to_xy(*rect[0], z_plane=0.0005)

@@ -402,13 +402,14 @@ class ViewerRuntime:
                 self._update_sim_frames_rgb(obs["top_cam"], obs["left_wrist_cam"])
                 cid = env_y.model.camera("top_cam").id
                 br = Brain(priors_path=ROOT / "artifacts" / "bimanual_yam_priors.json")
-                eyes = Eyes({"width": env_y.width, "height": env_y.height, "top_pos": env_y.data.cam_xpos[cid], "top_rot": env_y.data.cam_xmat[cid].reshape(3, 3), "top_quat": env_y.model.cam_quat[cid], "top_fovy": float(env_y.model.cam_fovy[cid]), "wrist_fovy": 60.0})
+                eyes = Eyes({"width": env_y.width, "height": env_y.height, "top_pos": env_y.data.cam_xpos[cid], "top_rot": env_y.data.cam_xmat[cid].reshape(3, 3), "top_quat": env_y.model.cam_quat[cid], "top_fovy": float(env_y.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
                 obbs = eyes.extract_top_obbs(obs["top_cam"])
                 jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs)
-                dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan)
+                dag, _, _ = br.compile_dag(prompt, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.05, -0.28, 0.005), (0.36, 0.28, 0.28)))
+                eyes.resolve_step_boxes(dag, obbs, top_rgb=obs["top_cam"])
                 if is_noop_instruction(prompt):
                     return False, "noop_instruction"
-                self._log(f"Turn-0 plan (bimanual_yam): task={task_y}")
+                self._log(f"Turn-0 plan (bimanual_yam): {'code' if dag.get('code') else task_y}")
                 stride, sid = [0], env_y.model.site("L_grasp_site").id
 
                 def _traced_yam(ctrl: np.ndarray) -> None:
@@ -512,6 +513,14 @@ class ViewerRuntime:
             o_end = env.observe()
             self._update_sim_frames_rgb(o_end["top_rgb"], o_end["wrist_rgb"])
             ok, msg = env.check_success()
+            if (
+                not ok
+                and prompt not in ("so101_pick_place", "so101_stack_cubes", "so101_sort_two", "so101_push_sweep")
+                and not any(w in low for w in ("pick", "place", "put", "stack", "sort", "sweep", "push", "pull", "grasp", "bin", "tray"))
+                and bool(dag.get("code") or (dag.get("steps") and all(s.get("op") in ("move", "pose", "inspect") for s in dag["steps"])))
+            ):
+                ok = bool(not res.get("escalated") and spine.last_receipt.get("ok", True))
+                msg = f"pose_exec ok={ok} tcp={spine.last_receipt.get('tcp_xyz')}"
             br.update_priors_sync(ok, res, obbs)
             return ok, msg
         finally:

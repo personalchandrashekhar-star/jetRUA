@@ -159,15 +159,16 @@ def call_configured_llm(
     """Invoke active 1-paste REST provider (Anthropic / OpenAI / OpenRouter / Gemini / Ollama)."""
     cfg = active_config()
     prov, mdl, base_url = cfg["provider"], cfg["model"], cfg["base_url"]
-    key = os.environ.get("JETRUA_API_KEY") or os.environ.get("GEMINI_API_KEY") or ""
-    if prov == "ultra" or not key:
+    if prov == "ultra":
         return None
     b64 = base64.b64encode(jpg_bytes).decode() if jpg_bytes else ""
     mime = "image/webp" if (jpg_bytes and len(jpg_bytes) >= 12 and jpg_bytes[:4] == b"RIFF" and jpg_bytes[8:12] == b"WEBP") else "image/jpeg"
 
     if prov == "gemini":
-        gem_key = os.environ.get("GEMINI_API_KEY") or key
-        gem_base = validate_endpoint_url("gemini", PROVIDER_DEFAULTS["gemini"][1])
+        gem_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("JETRUA_API_KEY") or ""
+        if not gem_key:
+            return None
+        validate_endpoint_url("gemini", "https://generativelanguage.googleapis.com/v1beta/models")
         parts: list[dict[str, Any]] = ([{"inline_data": {"mime_type": mime, "data": b64}}] if b64 else []) + [{"text": user_prompt}]
         body = json.dumps({
             "system_instruction": {"parts": [{"text": system_prompt}]},
@@ -175,7 +176,7 @@ def call_configured_llm(
             "generationConfig": {"temperature": 0.0, "maxOutputTokens": 512, "responseMimeType": "application/json"},
         }).encode()
         req = urllib.request.Request(
-            f"{gem_base}/{urllib.parse.quote(mdl, safe='-._')}:generateContent",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(mdl, safe='-._')}:generateContent",
             data=body,
             headers={"Content-Type": "application/json", "x-goog-api-key": gem_key},
         )
@@ -185,15 +186,19 @@ def call_configured_llm(
         tok = int(res.get("usageMetadata", {}).get("totalTokenCount", 0) or 0)
         return txt, tok, {"provider": prov, "model": mdl, "source": "gemini-api"}
 
+    api_key = os.environ.get("JETRUA_API_KEY") or ""
+    if not api_key:
+        return None
+
     if prov == "anthropic":
-        ant_url = validate_endpoint_url("anthropic", PROVIDER_DEFAULTS["anthropic"][1])
+        validate_endpoint_url("anthropic", "https://api.anthropic.com/v1/messages")
         content: list[dict[str, Any]] = (
             [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}}] if b64 else []
         ) + [{"type": "text", "text": user_prompt}]
         body = json.dumps({"model": mdl, "max_tokens": 512, "temperature": 0.0, "system": system_prompt,
                            "messages": [{"role": "user", "content": content}]}).encode()
-        req = urllib.request.Request(ant_url, data=body, headers={
-            "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01",
+        req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, headers={
+            "Content-Type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01",
         })
         with urllib.request.urlopen(req, timeout=12.0) as r:
             res = json.loads(r.read().decode())
@@ -202,19 +207,35 @@ def call_configured_llm(
         tok = int(u.get("input_tokens", 0)) + int(u.get("output_tokens", 0))
         return txt, tok, {"provider": prov, "model": mdl, "source": "anthropic-api"}
 
-    # OpenAI / OpenRouter / Local Ollama / vLLM
-    checked_url = validate_endpoint_url(prov, PROVIDER_DEFAULTS[prov][1] if prov in ("openai", "openrouter") else base_url)
     msg_parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
     if b64:
         msg_parts.insert(0, {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
-    headers = {"Content-Type": "application/json"}
-    if prov in ("openai", "openrouter") or (prov == "local" and key not in ("local", "ollama") and not key.startswith(("AIza", "sk-ant-", "sk-or-", "sk-proj-"))):
-        headers["Authorization"] = f"Bearer {key}"
     body = json.dumps({
         "model": mdl, "temperature": 0.0, "max_tokens": 512,
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": msg_parts}],
     }).encode()
-    req = urllib.request.Request(checked_url, data=body, headers=headers)
+
+    if prov == "openai":
+        validate_endpoint_url("openai", "https://api.openai.com/v1/chat/completions")
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        )
+    elif prov == "openrouter":
+        validate_endpoint_url("openrouter", "https://openrouter.ai/api/v1/chat/completions")
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        )
+    else:
+        checked_url = validate_endpoint_url("local", base_url)
+        headers = {"Content-Type": "application/json"}
+        if api_key not in ("local", "ollama") and not api_key.startswith(("AIza", "sk-ant-", "sk-or-", "sk-")):
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(checked_url, data=body, headers=headers)
+
     with urllib.request.urlopen(req, timeout=15.0) as r:
         res = json.loads(r.read().decode())
     txt = res["choices"][0]["message"]["content"]

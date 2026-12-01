@@ -83,11 +83,11 @@ Across 60 deterministic episodes (`3` bumped rigs × `4` tasks × `5` sequential
 
 | Robot / Source | One-Line Loader | Notes |
 | :--- | :--- | :--- |
-| **Seeed `reBot` B601** | `Harness.from_robot("rebot")` | 6-DoF + gripper MuJoCo `mink` QP IK (`pick`, `place`/stack, `move`, `push`, `inspect`) |
-| **Bimanual YAM (`i2rt_yam`)** | `Harness.from_robot("bimanual_yam")` | Dual 6-DoF arms, `packing` & `shape_sorting` (selective single-arm or bimanual) |
-| **SO-101 Tabletop** | `Harness.from_robot("so101")` | 5-DoF + jaw, `robo.*` Python policies, `box_2d`, & 4 domain-randomized tasks |
+| **Seeed `reBot` B601** | `Harness.from_robot("rebot")` | 6-DoF + gripper MuJoCo `mink` QP IK (`robo.*` Python, `pick`, `place`/stack, `move`, `push`, `inspect`) |
+| **Bimanual YAM (`i2rt_yam`)** | `Harness.from_robot("bimanual_yam")` | Dual 6-DoF arms, `packing`, `shape_sorting`, custom steps, & single-arm `robo.*` Python |
+| **SO-101 Tabletop** | `Harness.from_robot("so101")` | 5-DoF + jaw, `robo.*` Python policies (`8/8` live-VLM suite in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)), `box_2d`, & 4 DR tasks |
 | **LeRobot Hardware** | `Harness.from_lerobot(robot)` | 50 Hz SO-101 follower bridge out of the box (custom arms via `EmbodimentConfig`) |
-| **Custom USD / URDF / MJCF** | `Harness.from_robot("bot.usd")` | Parses joints, cameras & TCP sites (synthesizes missing gripper/table/cameras) |
+| **Custom USD / URDF / MJCF** | `Harness.from_robot("bot.usd")` | Parses joints, cameras & TCP sites; executes `robo.*` Python & JSON steps (synthesizes missing gripper/table/cameras) |
 
 - **1-Paste LLM:** `jetrua auth "<KEY_OR_URL>"` supports Anthropic, OpenAI, Gemini, OpenRouter, local/LAN/Tailscale Ollama (`qwen2.5:3b`, `< 8 GB` VRAM), or `agy` — see [`CONNECT_LLM.md`](./CONNECT_LLM.md).
 - **MCP Agent Server:** `claude mcp add jetrua -- jetrua mcp` (see [`AGENTS.md`](./AGENTS.md)).

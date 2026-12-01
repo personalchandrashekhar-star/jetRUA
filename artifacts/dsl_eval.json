@@ -1,0 +1,211 @@
+{
+  "mode": "live_vlm",
+  "episodes": 8,
+  "passed": 8,
+  "pass_rate_pct": 100.0,
+  "code_emitted_count": 8,
+  "total_vlm_calls": 8,
+  "mean_tokens": 2757.1,
+  "mean_vlm_wall_s": 10.61,
+  "mean_sim_motion_s": 7.7,
+  "cross_embodiment_passed": 3,
+  "cross_embodiment_total": 3,
+  "cross_embodiment": [
+    {
+      "robot": "rebot",
+      "success": true,
+      "sim_motion_s": 0.8,
+      "tcp_xyz": [
+        0.2484,
+        -0.0,
+        0.1431
+      ],
+      "details": "code_exec ok=True tcp=[0.248, -0.0, 0.143] dz=-0.000 dxy=0.000"
+    },
+    {
+      "robot": "bimanual_yam",
+      "success": true,
+      "sim_motion_s": 1.04,
+      "tcp_xyz": [
+        0.2494,
+        0.0024,
+        0.1471
+      ],
+      "details": "code_exec ok=True tcp=[0.249, 0.002, 0.147] dz=-0.000 dxy=0.000"
+    },
+    {
+      "robot": "custom:usda",
+      "success": true,
+      "wall_s": 0.1149,
+      "details": "joints=6 code_exec ok=True tcp=[0.244, -0.0, 0.138] dz=-0.000 dxy=0.000"
+    }
+  ],
+  "per_episode": [
+    {
+      "case": "dsl_pick_place",
+      "sim_task": "so101_pick_place",
+      "seed": 0,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2799,
+      "vlm_wall_s": 16.516,
+      "sim_motion_s": 9.64,
+      "emitted_code": "r = robo.pick(\"red\")\nif r[\"held\"]:\n    robo.place(\"bin\")\nelse:\n    robo.escalate(\"missed_red\")",
+      "escalated": false,
+      "logs": [
+        "pick red held=True",
+        "place bin ok=True"
+      ],
+      "details": "cube_to_bin_xy=0.013 z=0.021",
+      "ram_mb": 359.7,
+      "vram_mb": 0.0
+    },
+    {
+      "case": "dsl_stack_cubes",
+      "sim_task": "so101_stack_cubes",
+      "seed": 0,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2927,
+      "vlm_wall_s": 4.715,
+      "sim_motion_s": 10.7,
+      "emitted_code": "r = robo.pick(\"red\")\nif r[\"held\"]:\n    robo.place(\"blue\", stack_align=True)\nelse:\n    robo.escalate(\"missed_red\")",
+      "escalated": false,
+      "logs": [
+        "pick red held=True",
+        "place blue ok=True"
+      ],
+      "details": "stack_xy_err=0.015 r_z=0.052",
+      "ram_mb": 547.7,
+      "vram_mb": 0.0
+    },
+    {
+      "case": "dsl_push_sweep",
+      "sim_task": "so101_push_sweep",
+      "seed": 0,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2327,
+      "vlm_wall_s": 6.0,
+      "sim_motion_s": 8.12,
+      "emitted_code": "y = robo.find(\"yellow\")\nz = robo.find(\"green\")\nrobo.push(y[\"xyz\"], z[\"xyz\"])",
+      "escalated": false,
+      "logs": [
+        "push yellow ok=True"
+      ],
+      "details": "dy=0.042 max_z=0.020",
+      "ram_mb": 511.6,
+      "vram_mb": 0.0
+    },
+    {
+      "case": "dsl_tray_rim_grasp",
+      "sim_task": "so101_pick_place",
+      "seed": 0,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2990,
+      "vlm_wall_s": 8.491,
+      "sim_motion_s": 2.76,
+      "emitted_code": "b = robo.find(\"bin\")\nrobo.pose(b[\"rim_xyz\"], yaw=b[\"rim_yaw\"], jaw=58.0)\ng = robo.grasp(thin_rim=True)\nif not g[\"held\"]:\n    robo.escalate(\"missed_rim\")",
+      "escalated": false,
+      "logs": [
+        "pose [0.205, 0.075, 0.02] ok=True col=None err=0.12mm",
+        "grasp held=True jaw=6.8"
+      ],
+      "details": "rim_held=True jaw_deg=6.8",
+      "ram_mb": 368.9,
+      "vram_mb": 0.0
+    },
+    {
+      "case": "dsl_pick_place",
+      "sim_task": "so101_pick_place",
+      "seed": 1,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2634,
+      "vlm_wall_s": 21.583,
+      "sim_motion_s": 9.28,
+      "emitted_code": "r = robo.pick(\"red\")\nif r[\"held\"]:\n    robo.place(\"bin\")\nelse:\n    robo.escalate(\"missed_red\")",
+      "escalated": false,
+      "logs": [
+        "pick red held=True",
+        "place bin ok=True"
+      ],
+      "details": "cube_to_bin_xy=0.008 z=0.021",
+      "ram_mb": 366.7,
+      "vram_mb": 0.0
+    },
+    {
+      "case": "dsl_stack_cubes",
+      "sim_task": "so101_stack_cubes",
+      "seed": 1,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2786,
+      "vlm_wall_s": 9.829,
+      "sim_motion_s": 9.56,
+      "emitted_code": "r = robo.pick(\"red\")\nif r[\"held\"]:\n    robo.place(\"blue\", stack_align=True)\nelse:\n    robo.escalate(\"missed_red\")",
+      "escalated": false,
+      "logs": [
+        "pick red held=True",
+        "place blue ok=True"
+      ],
+      "details": "stack_xy_err=0.006 r_z=0.052",
+      "ram_mb": 535.8,
+      "vram_mb": 0.0
+    },
+    {
+      "case": "dsl_push_sweep",
+      "sim_task": "so101_push_sweep",
+      "seed": 1,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2758,
+      "vlm_wall_s": 7.588,
+      "sim_motion_s": 8.8,
+      "emitted_code": "y = robo.find(\"yellow\")\nz = robo.find(\"green\")\nrobo.push(y[\"xyz\"], z[\"xyz\"])",
+      "escalated": false,
+      "logs": [
+        "push yellow ok=True"
+      ],
+      "details": "dy=0.027 max_z=0.018",
+      "ram_mb": 554.5,
+      "vram_mb": 0.0
+    },
+    {
+      "case": "dsl_tray_rim_grasp",
+      "sim_task": "so101_pick_place",
+      "seed": 1,
+      "success": true,
+      "source": "gemini-ultra",
+      "model": "Gemini 4 Neon (Low)",
+      "vlm_calls": 1,
+      "tokens": 2836,
+      "vlm_wall_s": 10.158,
+      "sim_motion_s": 2.74,
+      "emitted_code": "b = robo.find(\"bin\")\nrobo.pose(b[\"rim_xyz\"], yaw=b[\"rim_yaw\"], jaw=58.0)\ng = robo.grasp(thin_rim=True)\nif not g[\"held\"]:\n    robo.escalate(\"missed_rim\")",
+      "escalated": false,
+      "logs": [
+        "pose [0.222, 0.063, 0.02] ok=True col=None err=0.19mm",
+        "grasp held=True jaw=6.76"
+      ],
+      "details": "rim_held=True jaw_deg=6.76",
+      "ram_mb": 352.2,
+      "vram_mb": 0.0
+    }
+  ]
+}
