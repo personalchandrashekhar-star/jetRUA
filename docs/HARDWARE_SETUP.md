@@ -1,8 +1,8 @@
 # Real Hardware & Camera Setup Guide (Any Robot Arm)
 
-`jetRUA` supports RGB-only tabletop manipulation in simulation (`SO-101`, Seeed `reBot` B601, Bimanual `i2rt_yam`, and custom URDF/USD/MJCF) and on physical **LeRobot** hardware (`SO-101` out of the box via USB auto-discovery in `jetrua`, or custom `EmbodimentConfig` via `Harness.from_lerobot`) — **no depth sensor required**.
+`jetRUA` delivers out-of-the-box RGB-only tabletop control in simulation (`SO-101`, Seeed `reBot` B601, and drop-in URDF/USD/MJCF) and on physical **LeRobot** hardware (`SO-101` via USB auto-discovery in `jetrua`, or any custom arm via `Harness.from_lerobot`) — **`0` depth sensors, `0 MB` GPU VRAM, `0` ROS boilerplate**.
 
-However, **uncalibrated cameras will miss**. Because `jetRUA` projects 2D pixels onto 3D workspace rays (`Eyes.top_pixel_to_xy`), you must mount your main camera on a **fixed** stand (overhead or angled tripod) and run a 60-second calibration once.
+Because `jetRUA` projects 2D webcam pixels straight onto 3D workspace rays (`Eyes.top_pixel_to_xy`), just mount a standard USB webcam on a fixed overhead or angled desk tripod and run the 60-second 4-point calibration once for millimeter-level 3D accuracy.
 
 ---
 

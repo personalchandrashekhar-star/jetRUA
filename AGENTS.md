@@ -1,6 +1,6 @@
 # Agent Integration Guide (`AGENTS.md`)
 
-**jetRUA** gives coding agents (`Claude Code`, `Codex`, `Cursor`) 50 Hz CPU manipulation control (`robo.*` Python policies + open-vocabulary `box_2d` DAGs) without depth sensors or GPU VRAM.
+**jetRUA** is built for ultra-low tool-call efficiency: coding agents (`Claude Code`, `Codex`, `Cursor`) don't waste 30 round-trips nudging joints—one call to `jetrua_run_task` (paired with `jetrua_observe` & `jetrua_dryrun_12ms`) executes full `50 Hz` CPU manipulation (`robo.*` Python policies + open-vocabulary `box_2d` DAGs) out of the box with `0 MB` GPU VRAM and no depth sensor.
 
 ## 1-Line MCP Registration
 ```bash

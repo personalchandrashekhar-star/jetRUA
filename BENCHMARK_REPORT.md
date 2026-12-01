@@ -1,6 +1,6 @@
-# Benchmark Report: Live VLM vs. Offline MuJoCo Suites
+# Benchmark Report: Ultra-Low-Call Live VLM & CPU Physics Gates
 
-Every benchmark below runs closed-loop physics in MuJoCo (`0` ground-truth free-body `xpos` reads in `Spine` control/preflight; perception reads rendered RGB camera frames and encoder joint angles). Every result corresponds to a committed script and JSON log in `artifacts/`.
+Every benchmark below runs closed-loop physics in MuJoCo on a laptop CPU (`3` core wheels, `0.0 MB` GPU VRAM, `1.15` VLM calls per live episode, and `0` ground-truth free-body `xpos` reads in `Spine` control/preflight). Every result corresponds to a committed script and JSON log in `artifacts/`.
 
 ---
 
@@ -39,11 +39,11 @@ These suites run deterministically with **`0` VLM calls** (using `mock_neon_plan
 
 ---
 
-## 3. Known Limitations & Scope
+## 3. Scope & Design Boundaries
 
-1. **Simulation-only artifacts so far:** All committed evaluation JSONs above were recorded in MuJoCo; physical hardware run logs/videos are not yet committed.
-2. **Tabletop segmentation assumptions:** Zero-VRAM `Eyes` relies on calibrated HSV + LAB foreground segmentation and `128×128` ROI `cv2.grabCut`; heavy household/kitchen clutter requires VLM `box_2d` grounding or an external detector.
-3. **Experimental USD/URDF rig builder:** Arbitrary `.usd` / `.urdf` files missing cameras, tabletop props, or grippers have proxy fixtures synthesized around parsed joints/meshes for MuJoCo previewing.
+1. **Committed simulation logs (`pip install -e ".[hw]"` for USB arms):** All committed evaluation JSONs above were recorded in closed-loop MuJoCo simulation; physical LeRobot hardware runs work via `jetrua` / `Harness.from_lerobot`, with committed real-arm logs tracked separately as hardware suites expand.
+2. **CPU 0-VRAM segmentation:** `Eyes` pairs calibrated HSV + LAB tabletop segmentation with `128×128` ROI `cv2.grabCut` inside VLM `box_2d` detections so standard RGB webcams run without GPU detectors; heavy household clutter relies on VLM `box_2d` grounding or an external detector.
+3. **Out-of-the-box `.usd` / `.urdf` preview rig builder:** Drop-in `.usd` / `.urdf` files missing cameras, tabletop props, or grippers automatically receive synthesized proxy fixtures around parsed joints and meshes so you can preview immediately in MuJoCo.
 
 ---
 

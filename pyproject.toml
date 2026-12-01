@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jetrua"
 version = "0.1.0"
-description = "jetRUA: Turn-0 VLM Robot Harness for SO-101, Seeed reBot B601, LeRobot, URDF & OpenUSD"
+description = "Need an LLM to control your robot? Lean 3-wheel, 0-VRAM, 1-call Python robot harness for MuJoCo & LeRobot."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

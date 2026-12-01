@@ -1,4 +1,4 @@
-"""Minimal stdio JSON-RPC 2.0 MCP server exposing jetRUA to Claude Code, Codex & Cursor."""
+"""Ultra-low-tool-call, 0-VRAM MCP server for robot control in Claude Code, Codex & Cursor."""
 from __future__ import annotations
 
 import gc
