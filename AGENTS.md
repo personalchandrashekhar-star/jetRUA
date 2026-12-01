@@ -1,6 +1,6 @@
 # Agent Integration Guide (`AGENTS.md`)
 
-**jetRUA** is built for ultra-low tool-call efficiency: coding agents (`Claude Code`, `Codex`, `Cursor`) don't waste 30 round-trips nudging joints—one call to `jetrua_run_task` (paired with `jetrua_observe` & `jetrua_dryrun_12ms`) executes full `50 Hz` CPU manipulation (`robo.*` Python policies + open-vocabulary `box_2d` DAGs) out of the box with `0 MB` GPU VRAM and no depth sensor.
+**jetRUA** lets coding agents (`Claude Code`, `Codex`, `Cursor`) control simulated or USB robot arms with one tool call (`jetrua_run_task`, backed by `jetrua_observe` & `jetrua_dryrun_12ms`) instead of burning 30 tool calls nudging joints—on a regular laptop CPU with normal webcams and no depth sensor.
 
 ## 1-Line MCP Registration
 ```bash

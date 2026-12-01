@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jetrua"
 version = "0.1.0"
-description = "Need an LLM to control your robot? Lean 3-wheel, 0-VRAM, 1-call Python robot harness for MuJoCo & LeRobot."
+description = "Want an LLM to control your robot? Control simulated or USB robot arms in plain English from any laptop—no GPU or depth camera needed."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

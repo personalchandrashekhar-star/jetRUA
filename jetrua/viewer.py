@@ -1,4 +1,4 @@
-"""jetRUA Studio — Out-of-the-box 0-VRAM robot & camera control studio."""
+"""jetRUA Studio — Visual app for simulated and USB robot arms."""
 from __future__ import annotations
 
 import glob
@@ -349,7 +349,7 @@ class ViewerRuntime:
         self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2BGR), 640, 360)
 
     def _execute_sim(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str]:
-        h = Harness.from_robot(self.sim_robot)
+        h = Harness.from_robot(self.sim_robot, width=320, height=240)
         spec = h.backend if isinstance(h.backend, dict) else {}
         env_obj = spec.get("env")
         m = spec.get("model") or getattr(env_obj, "model", None)
@@ -408,7 +408,7 @@ class ViewerRuntime:
                 if tcp_id >= 0:
                     rec["tcp_xyz"] = [round(float(v), 4) for v in dat.site_xpos[tcp_id]]
                 steps_rec.append(rec)
-            if stride[0] % 24 == 0:
+            if stride[0] % 28 == 0:
                 _render_pair(env_s.model, env_s.data, top_cam, wrist_cam)
 
         try:
@@ -549,7 +549,7 @@ class ViewerRuntime:
 
 
 VIEWER_HTML = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>jetRUA — Lean 0-VRAM Robot Studio</title>
+<html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>jetRUA</title>
 <style>
   :root { --bg-canvas:#0d1014; --bg-panel:#14181f; --bg-elevated:#191f28; --bg-hover:#202733; --border:#232933; --border-strong:#2f3745; --text-primary:#e6ebf2; --text-secondary:#8b95a5; --text-muted:#566070; --accent:#3b82f6; --green:#34d399; --amber:#f59e0b; --red:#ef4444; --font-sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; --font-mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace; }
   * { box-sizing:border-box; margin:0; padding:0; }
@@ -643,7 +643,7 @@ VIEWER_HTML = """<!DOCTYPE html>
   <div class="prompt-strip">
     <div class="prompt-input-wrap">
       <span class="prompt-prefix">&gt;</span>
-      <input class="prompt-input" id="promptInput" type="text" autofocus placeholder="Tell your robot what to do and press Enter — 1 VLM call, 0 MB VRAM (e.g. put the red cube into the bin)..." />
+      <input class="prompt-input" id="promptInput" type="text" autofocus placeholder="Type what you want the robot to do and press Enter (e.g. put the red cube into the green bin)..." />
     </div>
     <button class="stop-btn" id="stopBtn" title="Stop motion immediately">
       <span class="stop-dot"></span>

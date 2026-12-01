@@ -1,4 +1,4 @@
-"""jetRUA — Need an LLM to control your robot? Lean 3-wheel, 0-VRAM, 1-call robot harness."""
+"""jetRUA — Control simulated or USB robot arms in plain English from any laptop."""
 from __future__ import annotations
 
 import argparse
@@ -69,7 +69,7 @@ __all__ = [
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    p = argparse.ArgumentParser(prog="jetrua", description="Need an LLM to control your robot? Lean 3-wheel, 0-VRAM MuJoCo + LeRobot harness.")
+    p = argparse.ArgumentParser(prog="jetrua", description="Control simulated or USB robot arms in plain English from any laptop (no GPU needed).")
     sub = p.add_subparsers(dest="cmd")
 
     sub.add_parser("info", help="Print active LLM config and RAM/VRAM usage")

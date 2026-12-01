@@ -1,6 +1,6 @@
 # 1-Paste LLM Setup
 
-**jetRUA** works out of the box with **every major cloud VLM and `< 8 GB` local model** from one pasted API key or endpoint URL — zero config boilerplate. Because each episode takes **1 Turn-0 call** (`1.15` avg with auto-retry), cloud VLM runs cost fractions of a cent and `< 2 GB` local VLMs (`moondream`, `qwen2.5vl:3b` via `384×384` WebP) run smoothly on everyday laptops.
+**jetRUA** works out of the box with **every major cloud AI and small local Ollama models** from one pasted API key or endpoint URL—zero config files. Since each task takes **one AI call** (`1.15` on average with auto-retry), cloud runs cost fractions of a cent and small local models (`moondream`, `qwen2.5vl:3b`) run comfortably on everyday laptops.
 
 ## Configure via CLI or Python
 

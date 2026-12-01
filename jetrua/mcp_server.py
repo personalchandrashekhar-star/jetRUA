@@ -1,4 +1,4 @@
-"""Ultra-low-tool-call, 0-VRAM MCP server for robot control in Claude Code, Codex & Cursor."""
+"""MCP server letting Claude Code, Codex, and Cursor control robot arms in one tool call."""
 from __future__ import annotations
 
 import gc

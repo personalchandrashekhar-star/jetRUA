@@ -1199,12 +1199,20 @@ def _load_custom_mjcf_or_urdf(p: Path) -> mujoco.MjModel:
     return _rig_custom_spec(spec).compile()
 
 
-def load_robot_spec(target: str | Path, tcp_site: str | None = None, wrist_cam: str | None = None, top_cam: str | None = None) -> dict[str, Any]:
+def load_robot_spec(
+    target: str | Path,
+    tcp_site: str | None = None,
+    wrist_cam: str | None = None,
+    top_cam: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> dict[str, Any]:
     """Load robot dict for SO-101, Seeed reBot B601, MJCF (.xml), URDF (.urdf), or OpenUSD (.usd/.usda/.usdc)."""
     t_str, low = str(target), str(target).lower()
+    dim_kw = {"width": int(width), "height": int(height)} if (width and height) else {}
     for kind, spec in ROBOT_SPECS.items():
         if low in spec["aliases"]:
-            env: Any = SO101BenchEnv("so101_pick_place") if kind == "so101" else RebotArena()
+            env: Any = SO101BenchEnv("so101_pick_place", **dim_kw) if kind == "so101" else RebotArena(**dim_kw)
             return {"kind": kind, "env": env, "model": env.model, "tcp_site": spec["tcp_site"], "wrist_cam": spec["wrist_cam"], "top_cam": spec["top_cam"], "arm_joints": list(spec["arm_joints"])}
     p = Path(t_str)
     m = mujoco.MjModel.from_xml_string(_usda_to_mjcf(p)) if p.suffix.lower() in (".usd", ".usda", ".usdc") else _load_custom_mjcf_or_urdf(p)
