@@ -315,29 +315,54 @@ class Eyes:
     def _find_wrist_foreground_centroid(self, wrist_rgb: np.ndarray) -> tuple[float, float, float] | None:
         """Color-agnostic foreground centroid in wrist camera for arbitrary real-world objects."""
         lab = cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
-        bg = np.median(np.concatenate([lab[:16:2, ::4].reshape(-1, 3), lab[-16::2, ::4].reshape(-1, 3),
-                                       lab[::4, :16:2].reshape(-1, 3), lab[::4, -16::2].reshape(-1, 3)]), axis=0)
-        fg = cv2.morphologyEx((np.sum((lab - bg) ** 2, axis=2) > 484.0).astype(np.uint8) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        s_area = max(0.5, (wrist_rgb.shape[0] * wrist_rgb.shape[1]) / (240.0 * 320.0))
-        best = None
+        h, w = lab.shape[:2]
+        hsv_masks = self._color_masks(wrist_rgb)
+        colored = np.bitwise_or.reduce(list(hsv_masks.values())) if hsv_masks else np.zeros((h, w), np.uint8)
+        col_dil = cv2.dilate(colored, np.ones((9, 9), np.uint8))
+        # Estimate desk LAB background from the upper-left interior away from right/bottom gripper jaws.
+        patch = lab[6 : int(0.72 * h) : 3, 6 : int(0.62 * w) : 3]
+        p_col = col_dil[6 : int(0.72 * h) : 3, 6 : int(0.62 * w) : 3]
+        valid = patch[p_col == 0]
+        hi_v = valid[valid[:, 0] >= np.percentile(valid[:, 0], 45)] if len(valid) >= 20 else patch.reshape(-1, 3)
+        bg = np.median(hi_v, axis=0)
+        fg = cv2.morphologyEx(
+            ((np.sum((lab - bg) ** 2, axis=2) > 484.0) & (col_dil == 0)).astype(np.uint8) * 255,
+            cv2.MORPH_OPEN,
+            np.ones((3, 3), np.uint8),
+        )
+        s_area = max(0.5, (h * w) / (240.0 * 320.0))
+        best, best_tall = None, None
         for c in cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             area = float(cv2.contourArea(c))
             bx, by, bw, bh = cv2.boundingRect(c)
-            # Exclude bottom border (robot's own gripper jaws in wrist_cam) and full-frame background slabs
-            if area < 120 * s_area or area > 42000 * s_area or bx <= 4 or by <= 4 or bx + bw >= self.w - 4 or by + bh >= self.h - 6:
+            if area < 120 * s_area or area > 32000 * s_area or bx <= 4 or by <= 4 or bx + bw >= w - 4:
+                continue
+            cm = np.zeros(fg.shape, np.uint8)
+            cv2.drawContours(cm, [c], -1, 255, -1)
+            if by + bh >= h - 6:
+                # Tall upright objects clip the bottom border while their visible top cap sits centered away from jaws.
+                if bx > int(0.14 * w) and bx + bw < int(0.68 * w) and bh > int(0.30 * h):
+                    cap_h = max(12, min(bh, int(round(0.95 * bw))))
+                    cm[by + cap_h :, :] = 0
+                    ys, xs = np.where(cm > 0)
+                    if len(xs) >= 20:
+                        u, v = float(np.mean(xs)), float(np.mean(ys))
+                        score = area - 2.5 * np.hypot(u - w * 0.5, v - h * 0.52)
+                        if best_tall is None or score > best_tall[0]:
+                            best_tall = (score, u, v, area)
                 continue
             (u, v), _, _ = cv2.minAreaRect(c)
-            cm = np.zeros(fg.shape, np.uint8); cv2.drawContours(cm, [c], -1, 255, -1)
             dist = cv2.distanceTransform(cm, cv2.DIST_L2, 5)
             rmax = float(dist.max())
             ci_y, ci_x = int(np.clip(round(v), 0, fg.shape[0] - 1)), int(np.clip(round(u), 0, fg.shape[1] - 1))
             if rmax > 2.0 and float(dist[ci_y, ci_x]) < 0.55 * rmax:
                 vy, ux = np.unravel_index(int(np.argmax(dist)), dist.shape)
                 u, v = float(ux), float(vy)
-            score = area - 2.5 * np.hypot(u - self.w * 0.5, v - self.h * 0.52)
+            score = area - 2.5 * np.hypot(u - w * 0.5, v - h * 0.52)
             if best is None or score > best[0]:
                 best = (score, float(u), float(v), area)
-        return None if best is None else (best[1], best[2], best[3])
+        pick = best or best_tall
+        return None if pick is None else (pick[1], pick[2], pick[3])
 
     def _find_wrist_centroid(self, wrist_rgb: np.ndarray, color: str | None) -> tuple[float, float, float] | None:
         t0 = time.perf_counter()
@@ -474,6 +499,29 @@ class Eyes:
                 match = next((o for o in obbs if o["color"] == st.get("target") and o["kind"] in ("cube", "object")), None)
                 if match is not None:
                     st["xyz"], st["yaw"] = match["xyz"], match["yaw"]
+
+    def fast_target_xy(self, top_rgb: np.ndarray, hint: str | None) -> np.ndarray | None:
+        """Sub-millisecond ~160x120 target centroid tracker for 50 Hz mid-motion pursuit."""
+        if top_rgb is None or not hint:
+            return None
+        h = str(hint).lower().strip()
+        if h not in (*CUBE_COLORS, "green", "bin"):
+            return None
+        c_key = "green" if h == "bin" else h
+        stride = max(1, min(top_rgb.shape[0] // 120, top_rgb.shape[1] // 160))
+        small = top_rgb[::stride, ::stride]
+        mask = self._color_masks(small).get(c_key)
+        if mask is None:
+            return None
+        cnts = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+        a_min = max(4.0, 10.0 * (small.shape[0] * small.shape[1]) / (120.0 * 160.0))
+        best = max((c for c in cnts if cv2.contourArea(c) >= a_min), key=cv2.contourArea, default=None)
+        if best is None:
+            return None
+        mom = cv2.moments(best)
+        cu, cv_p = (mom["m10"] / mom["m00"], mom["m01"] / mom["m00"]) if mom["m00"] > 1e-6 else cv2.minAreaRect(best)[0]
+        sx, sy = float(top_rgb.shape[1]) / float(small.shape[1]), float(top_rgb.shape[0]) / float(small.shape[0])
+        return self.top_pixel_to_xy(cu * sx, cv_p * sy, z_plane=0.0175)[:2]
 
     def build_turn0_packet(self, top_rgb: np.ndarray, wrist_rgb: np.ndarray, obbs: list[dict[str, Any]], use_webp: bool = False) -> tuple[bytes, str]:
         """Encode 1:1 un-stitched top_cam JPEG (or compact 384x384 WebP for local 2B VLMs) so 0..1000 box_2d maps 1:1."""

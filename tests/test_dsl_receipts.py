@@ -257,14 +257,14 @@ def test_lightweight_parallel_rollout_grabcut_webp_and_joint_sag_priors(tmp_path
     from jetrua.llm import connect
     from reflex.brain import Brain
 
-    # 1. Parallel C++ mujoco.rollout (or mujoco-warp) shadow singulation search + 0 privileged state leak
+    # 1. Parallel CPU mujoco.rollout 16-angle push screening + 0 privileged state leak
     env = SO101BenchEnv("so101_sort_two", width=320, height=240)
     try:
         obs = env.reset(seed=0)
         spine = Spine(env)
         eyes = Eyes(env.nominal_cameras())
         ps, pe, yaw, meta = spine.plan_singulate_rollout(np.array([0.23, -0.02]), np.array([-0.5, -0.86]), peer_xy=np.array([0.25, 0.01]))
-        assert meta["backend"] in ("mujoco-rollout", "mujoco-warp") and meta["candidates"] >= 8 and meta["pred_sep_m"] > 0.065
+        assert meta["backend"] == "mujoco-rollout" and meta["candidates"] >= 8 and meta["pred_sep_m"] > 0.065
         assert 0.12 <= float(ps[0]) <= 0.33 and 0.12 <= float(pe[0]) <= 0.33 and np.isfinite(yaw)
         for qa in spine._sandbox_free_qadr:
             assert float(spine.d_sandbox.qpos[qa]) <= -5.0
@@ -351,5 +351,137 @@ def test_redteam_rim_grasp_open_air_held_volumetric_bin_and_str_bombs() -> None:
             r_b = execute_policy_code(rt_bomb, spine)
             assert r_b["escalated"] is True
         assert time.perf_counter() - t0 < 1.0
+    finally:
+        env.close()
+
+
+def test_50hz_mid_motion_pursuit_drop_tug_and_lerobot_skill_bridge() -> None:
+    import mujoco
+    from jetrua.mock_oracle import mock_neon_plan
+    from jetrua.universal import Harness
+
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        # 1. Moving target mid-reach pursuit (+4.2 cm Y nudge during descent)
+        env.reset(seed=0)
+        cid = env.top_cam_id
+        eyes = Eyes({**env.nominal_cameras(), "top_pos": env.data.cam_xpos[cid].copy(), "top_rot": env.data.cam_xmat[cid].reshape(3, 3)})
+        sp = Spine(env)
+        qa_r = int(env.model.jnt_qposadr[env.model.body_jntadr[env.model.body("cube_red").id]])
+        nudged = [False]
+        orig_step = env.step_ctrl
+
+        def _nudge_step(q_rad: np.ndarray) -> None:
+            orig_step(q_rad)
+            if not nudged[0] and env.ctrl_steps > 110 and env.data.site_xpos[sp.site_id][2] < 0.085 and float(np.linalg.norm(env.data.site_xpos[sp.site_id][:2] - env.data.xpos[env.model.body("cube_red").id][:2])) < 0.04:
+                nudged[0] = True
+                env.data.qpos[qa_r + 1] += 0.042
+                mujoco.mj_forward(env.model, env.data)
+
+        env.step_ctrl = _nudge_step  # type: ignore[method-assign]
+        res_p = sp.execute_dag({"task": "pursuit", "code": 'r = robo.pick("red", pursuit=True)\nassert r["held"]\nrobo.place("bin")'}, eyes=eyes)
+        ok_p, msg_p = env.check_success()
+        assert nudged[0] and not res_p["escalated"] and ok_p, msg_p
+
+        # 2. Mid-transfer drop preemption + _verify_recover auto-recovery
+        env.reset(seed=0)
+        eyes = Eyes({**env.nominal_cameras(), "top_pos": env.data.cam_xpos[cid].copy(), "top_rot": env.data.cam_xmat[cid].reshape(3, 3)})
+        sp2 = Spine(env)
+        dropped_trig = [False]
+        orig2 = env.step_ctrl
+
+        def _knock_step(q_rad: np.ndarray) -> None:
+            orig2(q_rad)
+            if not dropped_trig[0] and sp2.is_holding() and env.data.site_xpos[sp2.site_id][1] > 0.02:
+                dropped_trig[0] = True
+                env.data.qpos[qa_r : qa_r + 3] = [0.22, -0.05, 0.0175]
+                mujoco.mj_forward(env.model, env.data)
+
+        env.step_ctrl = _knock_step  # type: ignore[method-assign]
+        obbs2 = eyes.extract_top_obbs(env.observe()["top_rgb"])
+        _, oj2 = eyes.build_turn0_packet(env.observe()["top_rgb"], env.observe()["wrist_rgb"], obbs2)
+        sp2.execute_dag(mock_neon_plan("so101_pick_place", oj2), eyes=eyes)
+        ok_d, msg_d = env.check_success()
+        assert dropped_trig[0] and ok_d, msg_d
+
+        # 3. External human tug compliance yield (< 15 ticks when arm is held still)
+        env.reset(seed=0)
+        sp3 = Spine(env)
+        q_freeze = env.data.qpos[sp3.qadr[: sp3.n_arm]].copy()
+        orig3 = env.step_ctrl
+
+        def _tug_step(q_rad: np.ndarray) -> None:
+            orig3(q_rad)
+            env.data.qpos[sp3.qadr[: sp3.n_arm]] = q_freeze
+
+        env.step_ctrl = _tug_step  # type: ignore[method-assign]
+        rec_tug = sp3.move_pose([0.24, 0.12, 0.10], jaw=58.0)
+        assert rec_tug["ok"] is False and rec_tug["collision"] == "external_tug"
+    finally:
+        env.close()
+
+    # 4. Pluggable robo.skill() bridge (callable + LeRobot .select_action) under d_sandbox guard
+    h = Harness.from_robot("so101")
+    try:
+        def _reach_skill(obs: dict) -> dict:
+            if float(np.linalg.norm(obs["tcp_xyz"] - np.array([0.25, 0.0, 0.14]))) < 0.02:
+                return {"done": True}
+            return {"xyz": [0.25, 0.0, 0.14], "jaw": 58.0}
+
+        class _UnsafeLeRobotSkill:
+            def select_action(self, obs: dict) -> dict:
+                return {"xyz": [0.24, 0.0, -0.08], "jaw": 58.0}
+
+        h.register_skill("servo_reach", _reach_skill)
+        h.register_skill("unsafe_net", _UnsafeLeRobotSkill())
+        h.register_skill("nan_net", lambda _obs: {"xyz": [float("nan"), 0.0, 0.14], "jaw": 58.0})
+        h.register_skill("short_arr_net", lambda _obs: [0.0, 0.0])
+        r_ok = h.run('robo.skill("servo_reach", steps=45)')
+        r_bad = h.run('rec = robo.skill("unsafe_net", steps=5)\nif not rec["ok"]:\n    robo.escalate(rec["collision"])')
+        r_nan = h.run('rec = robo.skill("nan_net", steps=5)\nassert rec["ok"] is False and rec["collision"] == "invalid_action"')
+        r_short = h.run('rec = robo.skill("short_arr_net", steps=5)\nassert rec["ok"] is False and rec["collision"] == "invalid_action"')
+        assert r_ok.success is True and r_bad.success is False
+        assert r_nan.success is False and "ok=False" in r_nan.details
+        assert r_short.success is False and "ok=False" in r_short.details
+    finally:
+        h.close()
+
+
+def test_dryrun_no_ground_truth_leak_and_true_fk_xy() -> None:
+    import mujoco
+
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        env.reset(seed=0)
+        sp = Spine(env)
+        qa_r = int(env.model.jnt_qposadr[env.model.body_jntadr[env.model.body("cube_red").id]])
+        env.data.qpos[qa_r : qa_r + 3] = [0.22, -0.02, 0.0175]
+        mujoco.mj_forward(env.model, env.data)
+
+        q0, _ = sp.solve_ik(np.array([0.175, -0.02, 0.018]), 0.0)
+        sp.move_to_joints(q0, sp.cfg.jaw_min)
+        q1, _ = sp.solve_ik(np.array([0.27, -0.02, 0.018]), 0.0)
+        j_c = sp.jaw_to_ctrl(sp.cfg.jaw_min)
+        wps = [np.append(0.5 * (q0 + q1), j_c), np.append(q1, j_c)]
+
+        # Without RGB OBB registration, d_real free-body pose must NOT leak into dryrun_waypoints
+        sp.set_obstacle_obbs([], active_target=None)
+        dr_blind = sp.dryrun_waypoints(wps, substeps=35)
+        assert dr_blind["ok"] is True and dr_blind["max_disturb_m"] == 0.0
+
+        # With RGB OBB registration, sandbox places obstacle at the RGB OBB XY and detects sweep contact
+        sp.set_obstacle_obbs([{"kind": "cube", "color": "blue", "xyz": [0.22, -0.02, 0.0175]}], active_target="red")
+        dr_obs = sp.dryrun_waypoints(wps, substeps=35)
+        assert dr_obs["ok"] is True and dr_obs["max_disturb_m"] > 0.01
+
+        # Verify grasp_history logs true FK at grasp stall distinct from a perturbed nominal xyz[:2]
+        sp.set_obstacle_obbs([], active_target=None)
+        env.reset(seed=0)
+        env.data.qpos[qa_r : qa_r + 3] = [0.22, -0.02, 0.0175]
+        mujoco.mj_forward(env.model, env.data)
+        held, _ = sp.pick(np.array([0.224, -0.016, 0.0175]), 0.0, parallax=False, target_hint="red")
+        assert held is True and sp.grasp_history
+        gh = sp.grasp_history[-1]
+        assert abs(gh["fk_xy"][0] - gh["triang_xy"][0]) > 0.001 or abs(gh["fk_xy"][1] - gh["triang_xy"][1]) > 0.001
     finally:
         env.close()

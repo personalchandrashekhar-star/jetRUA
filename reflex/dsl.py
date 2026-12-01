@@ -24,7 +24,7 @@ _FORBIDDEN_ATTRS = frozenset({
     "expandtabs", "encode", "decode", "extend", "fromkeys", "mro", "tb_frame", "gi_frame",
 })
 _ALLOWED_ROBO_ATTRS = frozenset({
-    "obbs", "find", "pose", "grasp", "open_jaw", "pick", "place", "push", "sweep", "pull", "state", "log", "escalate",
+    "obbs", "find", "pose", "grasp", "open_jaw", "pick", "place", "push", "sweep", "pull", "track", "skill", "state", "log", "escalate",
 })
 
 
@@ -372,7 +372,7 @@ class RoboProxy:
         q_arm = self._spine.d_real.qpos[self._spine.qadr[: self._spine.n_arm]].copy()
         return self._spine.move_to_joints(q_arm, self._spine.cfg.jaw_max if deg is None else float(deg))
 
-    def pick(self, target_or_xyz: Any, yaw: float = 0.0, pitch_deg: float | None = None, parallax: bool = True, wrap_mod90: bool | None = None) -> dict[str, Any]:
+    def pick(self, target_or_xyz: Any, yaw: float = 0.0, pitch_deg: float | None = None, parallax: bool = True, wrap_mod90: bool | None = None, pursuit: bool = False) -> dict[str, Any]:
         self._tick()
         xyz, obb_yaw, hint, is_bin, obb_w90 = self._resolve_target(target_or_xyz, for_pick=True)
         raw_xy = np.asarray(target_or_xyz["_raw_xy"], dtype=np.float64) if (isinstance(target_or_xyz, dict) and "_raw_xy" in target_or_xyz) else xyz[:2].copy()
@@ -384,10 +384,13 @@ class RoboProxy:
             self._spine.set_obstacle_obbs(None)
         elif hasattr(self._spine, "set_obstacle_obbs") and self._init_obbs:
             self._spine.set_obstacle_obbs(self._init_obbs, active_target=str(hint or ""))
-        held, ref_xyz = self._spine.pick(
-            xyz, use_yaw, eyes=self._eyes, target_hint=hint, parallax=use_parallax,
-            parallax_mode=str(self._priors.get("parallax_mode", "two_stop")), pitch=pitch, wrap_mod90=use_wrap,
-        )
+        pick_kw: dict[str, Any] = {
+            "eyes": self._eyes, "target_hint": hint, "parallax": use_parallax,
+            "parallax_mode": str(self._priors.get("parallax_mode", "two_stop")), "pitch": pitch, "wrap_mod90": use_wrap,
+        }
+        if "pursuit" in getattr(self._spine.pick, "__code__", ()).co_varnames:
+            pick_kw["pursuit"] = bool(pursuit)
+        held, ref_xyz = self._spine.pick(xyz, use_yaw, **pick_kw)
         if held and not is_bin and float(np.linalg.norm(np.asarray(ref_xyz[:2]) - raw_xy)) < 0.085:
             self._ep_cam_delta = [round(float(ref_xyz[0] - raw_xy[0]), 5), round(float(ref_xyz[1] - raw_xy[1]), 5)]
         res = {"ok": bool(held), "held": bool(held), "xyz": [round(float(v), 4) for v in ref_xyz], "jaw_deg": round(float(self._spine.jaw_value()), 2)}
@@ -439,6 +442,22 @@ class RoboProxy:
         pitch = None if pitch_deg is None else float(np.deg2rad(float(pitch_deg)))
         held = self._spine.pull(self._clamp(start_xyz), self._clamp(goal_xyz), yaw=float(yaw), pitch=pitch)
         return {"ok": bool(held), "held": bool(held), **self._spine.last_receipt}
+
+    def track(self, target: str, steps: int = 36, z: float = 0.085) -> dict[str, Any]:
+        self._tick()
+        if not hasattr(self._spine, "track_target"):
+            raise RuntimeError("track_unsupported")
+        rec = self._spine.track_target(str(target), self._eyes, steps=int(steps), z_hover=float(z))
+        self.log(f"track {target} ok={rec.get('ok')} steps={rec.get('steps')}")
+        return rec
+
+    def skill(self, name: str, steps: int = 150) -> dict[str, Any]:
+        self._tick()
+        if not hasattr(self._spine, "run_skill"):
+            raise RuntimeError("skill_unsupported")
+        rec = self._spine.run_skill(str(name), max_steps=int(steps))
+        self.log(f"skill {name} ok={rec.get('ok')} col={rec.get('collision')} steps={rec.get('steps')}")
+        return rec
 
     def state(self) -> dict[str, Any]:
         self._tick()

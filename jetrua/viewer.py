@@ -555,9 +555,16 @@ class ViewerRuntime:
                 obs["wrist"] = cv2.cvtColor(self.rt.frames[wrist_id], cv2.COLOR_BGR2RGB) if wrist_id and wrist_id in self.rt.frames else np.zeros((360, 640, 3), np.uint8)
                 return obs
 
+            def peek_rgb(self) -> dict[str, np.ndarray]:
+                """Zero-sleep RAM frame read for 50 Hz mid-motion visual pursuit."""
+                top = cv2.cvtColor(self.rt.frames[top_id], cv2.COLOR_BGR2RGB) if top_id and top_id in self.rt.frames else np.zeros((360, 640, 3), np.uint8)
+                wrist = cv2.cvtColor(self.rt.frames[wrist_id], cv2.COLOR_BGR2RGB) if wrist_id and wrist_id in self.rt.frames else np.zeros((360, 640, 3), np.uint8)
+                return {"top_rgb": top, "wrist_rgb": wrist}
+
             def send_action(self, action: dict[str, float]) -> dict[str, float]:
                 if not self.rt.busy:
                     raise RuntimeError("Stopped by user")
+                t_step = self._last_act_ts or time.perf_counter()
                 with self.rt.lock:
                     if not self.rt.torque_on:
                         self.rt.hw_bot.bus.enable_torque()
@@ -568,8 +575,10 @@ class ViewerRuntime:
                         self.rt.hw_bot.bus.write("Goal_Position", j, val, normalize=self.rt.hw_calibrated)
                         q_deg.append(round(val, 2))
                 steps_rec.append({"t_s": round(time.perf_counter() - t0, 4), "q_deg": q_deg})
+                rem = 0.02 - (time.perf_counter() - t_step)
+                if rem > 0.0005:
+                    time.sleep(rem)
                 self._last_act_ts = time.perf_counter()
-                time.sleep(0.02)
                 return action
 
         h = jetrua.Harness.from_lerobot(

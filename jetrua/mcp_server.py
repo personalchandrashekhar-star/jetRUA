@@ -14,7 +14,7 @@ from jetrua.llm import active_config, connect
 from jetrua.universal import Harness, _clip_qpos, _collect_freeze_dofs, _mink, _trim_ram, load_robot_spec
 from reflex.eyes import Eyes
 from reflex.sim_bench import SO101BenchEnv, TASKS, query_memory_mb
-from reflex.spine import Spine, _probe_rollout_backend
+from reflex.spine import Spine
 
 TOOLS = [
     {"name": "jetrua_info", "description": "Inspect jetRUA runtime, active 1-paste LLM, memory, and supported embodiments.",
@@ -56,7 +56,7 @@ def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
         if name == "jetrua_info":
             _trim_ram()
             ram, vram = query_memory_mb()
-            payload: Any = {"llm": active_config(), "rollout_backend": _probe_rollout_backend(), "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "rebot", "*.usd/*.urdf/*.xml"]}
+            payload: Any = {"llm": active_config(), "rollout_backend": "mujoco-rollout", "ram_mb": ram, "vram_mb": vram, "tasks": list(TASKS), "robots": ["bimanual_yam", "so101", "rebot", "*.usd/*.urdf/*.xml"]}
         elif name == "jetrua_connect_llm":
             payload = connect(args["key_or_url"], model=args.get("model"))
         elif name == "jetrua_load_robot":

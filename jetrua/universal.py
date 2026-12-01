@@ -145,6 +145,18 @@ class _ObsEnvProxy:
         return {"top_rgb": top}
 
 
+def _nominal_cam_pose(model: mujoco.MjModel, cam_name: str, qpos: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Compute nominal camera pose from model kinematics only (never reading live simulation state)."""
+    d0 = mujoco.MjData(model)
+    if qpos is not None:
+        n = min(len(qpos), model.nq)
+        d0.qpos[:n] = qpos[:n]
+    mujoco.mj_kinematics(model, d0)
+    mujoco.mj_camlight(model, d0)
+    cid = model.camera(cam_name).id
+    return d0.cam_xpos[cid].copy(), d0.cam_xmat[cid].reshape(3, 3).copy(), model.cam_quat[cid].copy(), float(model.cam_fovy[cid])
+
+
 class UniversalRoboBackend:
     """Robot-agnostic `robo.*` execution spine for 6-DoF Mink embodiments (reBot, YAM, OpenUSD, URDF, MJCF)."""
 
@@ -152,11 +164,23 @@ class UniversalRoboBackend:
         self, model: mujoco.MjModel, data: mujoco.MjData, tcp_site: str, arm_joints: list[str] | tuple[str, ...],
         solve_ik_fn: Any, move_fn: Any, obs_fn: Any, grip_qadr: int | None = None,
         grip_open: float = 0.040, grip_close: float = 0.0, z_floor_m: float = 0.005,
+        step_once_fn: Any = None, skills: dict[str, Any] | None = None,
     ) -> None:
         self.m, self.d_real = model, data
         self.sid = model.site(tcp_site).id
         self.arm_qadr = np.array([int(model.joint(n).qposadr[0]) for n in arm_joints], dtype=int)
         self.n_arm = len(arm_joints)
+        lo_l, hi_l = [], []
+        for n in arm_joints:
+            jid = int(model.joint(n).id)
+            if model.jnt_limited[jid]:
+                lo_l.append(float(model.jnt_range[jid, 0]))
+                hi_l.append(float(model.jnt_range[jid, 1]))
+            else:
+                lo_l.append(-3.14)
+                hi_l.append(3.14)
+        self.arm_lo = np.asarray(lo_l, dtype=np.float64)
+        self.arm_hi = np.asarray(hi_l, dtype=np.float64)
         self._arm_bids = {int(model.jnt_bodyid[model.joint(n).id]) for n in arm_joints}
         for _ in range(2):
             for b_i in range(model.nbody):
@@ -173,6 +197,7 @@ class UniversalRoboBackend:
         self._free_qadr = [int(model.jnt_qposadr[j]) for j in range(model.njnt) if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE]
         self.d_sandbox = mujoco.MjData(model)
         self._solve_ik_fn, self._move_fn = solve_ik_fn, move_fn
+        self._step_once_fn = step_once_fn or move_fn
         self.env = _ObsEnvProxy(obs_fn)
         self._grip_qadr = grip_qadr
         self._grip_open, self._grip_close = float(grip_open), float(grip_close)
@@ -186,6 +211,10 @@ class UniversalRoboBackend:
         self._rgb_bin_pose: tuple[float, float, float] | None = None
         self.grasp_history: list[dict[str, Any]] = []
         self.last_receipt: dict[str, Any] = {}
+        self.skills: dict[str, Any] = dict(skills or {})
+
+    def register_skill(self, name: str, policy: Any) -> None:
+        self.skills[str(name)] = policy
 
     def current_tcp_xyz(self) -> np.ndarray:
         return self.d_real.site_xpos[self.sid].copy()
@@ -202,10 +231,8 @@ class UniversalRoboBackend:
         return float(self._grip_close + frac * (self._grip_open - self._grip_close))
 
     def is_holding(self, thin_rim: bool = False) -> bool:
-        if not self._jaw_closed_cmd:
+        if not self._jaw_closed_cmd or self._grip_qadr is None:
             return False
-        if self._grip_qadr is None:
-            return True
         req = 0.0004 if (thin_rim or self._thin_rim_latched) else self.cfg.stall_delta
         return bool(self.jaw_value() > req)
 
@@ -228,13 +255,16 @@ class UniversalRoboBackend:
                         ))
 
     def _preflight(self, q_arm: np.ndarray) -> tuple[bool, str]:
+        q_arr = np.asarray(q_arm, dtype=np.float64)
+        if q_arr.shape != (self.n_arm,) or not np.all(np.isfinite(q_arr)):
+            return False, "non_finite"
         self.d_sandbox.qpos[:] = self.d_real.qpos[:]
         for idx, qa in enumerate(self._free_qadr):
             self.d_sandbox.qpos[qa : qa + 3] = np.array([-5.0 - 0.5 * idx, -5.0, 0.5])
         if self._rgb_bin_pose is not None and self._bin_qadr is not None:
             bx, by, byaw = self._rgb_bin_pose
             self.d_sandbox.qpos[self._bin_qadr : self._bin_qadr + 7] = np.array([bx, by, 0.0, np.cos(0.5 * byaw), 0.0, 0.0, np.sin(0.5 * byaw)])
-        self.d_sandbox.qpos[self.arm_qadr] = q_arm
+        self.d_sandbox.qpos[self.arm_qadr] = q_arr
         mujoco.mj_forward(self.m, self.d_sandbox)
         p = self.d_sandbox.site_xpos[self.sid].copy()
         if float(p[2]) < self.z_floor_m:
@@ -351,6 +381,59 @@ class UniversalRoboBackend:
         self.open_jaw_to(self.cfg.jaw_max)
         self.move_pose([g[0], g[1], zp + 0.08], yaw=yaw, jaw=self.cfg.jaw_max)
         return held
+
+    def run_skill(self, name: str, max_steps: int = 150) -> dict[str, Any]:
+        policy = self.skills.get(str(name))
+        if policy is None:
+            raise ValueError(f"unknown_skill:{name}")
+        steps_run, blocked = 0, None
+        q_cur = self.d_real.qpos[self.arm_qadr].copy()
+        j_val = self._jaw_to_ctrl(self.jaw_value())
+        for _ in range(max(1, min(int(max_steps), 300))):
+            obs = self.env.observe()
+            obs_dict = dict(obs) if isinstance(obs, dict) else {}
+            obs_dict["qpos_rad"] = q_cur.copy()
+            obs_dict["tcp_xyz"] = self.current_tcp_xyz().copy()
+            obs_dict["jaw_deg"] = self.jaw_value()
+            act = policy.select_action(obs_dict) if hasattr(policy, "select_action") else policy(obs_dict)
+            if act is None or (isinstance(act, dict) and act.get("done")):
+                break
+            if isinstance(act, dict) and "xyz" in act:
+                tgt_xyz = np.asarray(act["xyz"], dtype=np.float64)
+                yaw_v = float(act.get("yaw", 0.0))
+                if tgt_xyz.shape != (3,) or not np.all(np.isfinite(tgt_xyz)) or not np.isfinite(yaw_v):
+                    blocked = "invalid_action"
+                    break
+                if float(tgt_xyz[2]) < self.z_floor_m:
+                    blocked = "z_floor"
+                    break
+                if "jaw" in act:
+                    jv = float(act["jaw"])
+                    if not np.isfinite(jv):
+                        blocked = "invalid_action"
+                        break
+                    j_val = self._jaw_to_ctrl(jv)
+                q_tgt = np.clip(self._solve_ik_fn(tgt_xyz, yaw_v), self.arm_lo, self.arm_hi)
+            else:
+                arr = np.asarray(act, dtype=np.float64).ravel()
+                n_chk = self.n_arm + (1 if len(arr) > self.n_arm else 0)
+                if len(arr) < self.n_arm or not np.all(np.isfinite(arr[:n_chk])):
+                    blocked = "invalid_action"
+                    break
+                q_tgt = np.clip(arr[: self.n_arm], self.arm_lo, self.arm_hi)
+                if len(arr) > self.n_arm:
+                    j_val = self._jaw_to_ctrl(float(arr[self.n_arm]))
+            q_next = np.clip(q_cur + np.clip(q_tgt - q_cur, -0.12, 0.12), self.arm_lo, self.arm_hi)
+            ok_pf, reason = self._preflight(q_next)
+            if not ok_pf:
+                blocked = reason
+                break
+            self._step_once_fn(q_next, j_val)
+            q_cur = self.d_real.qpos[self.arm_qadr].copy()
+            steps_run += 1
+        tcp = self.current_tcp_xyz()
+        self.last_receipt = {"ok": blocked is None, "collision": blocked, "steps": steps_run, "jaw_deg": round(self.jaw_value(), 4), "tcp_xyz": [round(float(v), 4) for v in tcp]}
+        return self.last_receipt
 
     def run_policy_code(
         self, code: str, eyes: Any, workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]],
@@ -478,8 +561,13 @@ class BimanualYAMArena:
         if big is None:
             return fallback_xy
         cid = self.model.camera(cam_name).id
-        cam_pos = self.data.cam_xpos[cid].copy() if cam_pos is None else cam_pos
-        cam_rot = self.data.cam_xmat[cid].reshape(3, 3).copy() if cam_rot is None else cam_rot
+        if cam_pos is None or cam_rot is None:
+            d_fk = mujoco.MjData(self.model)
+            d_fk.qpos[:14] = self.data.qpos[:14]
+            mujoco.mj_kinematics(self.model, d_fk)
+            mujoco.mj_camlight(self.model, d_fk)
+            cam_pos = d_fk.cam_xpos[cid].copy() if cam_pos is None else cam_pos
+            cam_rot = d_fk.cam_xmat[cid].reshape(3, 3).copy() if cam_rot is None else cam_rot
         fovy = float(self.model.cam_fovy[cid])
         if l_shape_bar:
             pts = big.reshape(-1, 2)
@@ -525,7 +613,11 @@ class BimanualYAMArena:
             fn(c1)
 
     def cam_poses(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-        return {cam: (self.data.cam_xpos[self.model.camera(cam).id].copy(), self.data.cam_xmat[self.model.camera(cam).id].reshape(3, 3).copy()) for cam in ("left_wrist_cam", "right_wrist_cam")}
+        d_fk = mujoco.MjData(self.model)
+        d_fk.qpos[:14] = self.data.qpos[:14]
+        mujoco.mj_kinematics(self.model, d_fk)
+        mujoco.mj_camlight(self.model, d_fk)
+        return {cam: (d_fk.cam_xpos[self.model.camera(cam).id].copy(), d_fk.cam_xmat[self.model.camera(cam).id].reshape(3, 3).copy()) for cam in ("left_wrist_cam", "right_wrist_cam")}
 
     def observe(self) -> dict[str, Any]:
         imgs = {}
@@ -551,7 +643,7 @@ class BimanualYAMArena:
         ok = (ok_l if "L" in active_arms else not ok_l) and (ok_r if "R" in active_arms else not ok_r)
         return ok, f"dc={dc:.3f} dg={dg:.3f}"
 
-    def _make_robo_backend(self, step_fn: Any = None) -> tuple[UniversalRoboBackend, Eyes]:
+    def _make_robo_backend(self, step_fn: Any = None, skills: dict[str, Any] | None = None) -> tuple[UniversalRoboBackend, Eyes]:
         r_home_q = np.array([0.100, 1.0, 1.3, -1.5, 0.0, 0.100], dtype=np.float64)
         mink = _mink()
         m, sid = self.model, self.model.site("L_grasp_site").id
@@ -575,15 +667,20 @@ class BimanualYAMArena:
         def _move_l(q_l: np.ndarray, g_l: float) -> None:
             self._move_smooth(q_l, g_l, r_home_q, 0.037, n_steps=34, settle=18, step_fn=step_fn)
 
-        cid = m.camera("top_cam").id
-        eyes = Eyes({"width": self.width, "height": self.height, "top_pos": self.data.cam_xpos[cid], "top_rot": self.data.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
+        def _step_l(q_l: np.ndarray, g_l: float) -> None:
+            fn = step_fn or self.step_ctrl
+            fn(np.concatenate([q_l, [g_l], r_home_q, [0.037]]))
+
+        t_pos, t_rot, t_quat, t_fovy = _nominal_cam_pose(m, "top_cam")
+        eyes = Eyes({"width": self.width, "height": self.height, "top_pos": t_pos, "top_rot": t_rot, "top_quat": t_quat, "top_fovy": t_fovy, "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
         grip_qa = int(m.jnt_qposadr[m.actuator_trnid[6, 0]])
-        return UniversalRoboBackend(m, self.data, "L_grasp_site", self.l_jnt, _solve_l, _move_l, self.observe, grip_qadr=grip_qa, grip_open=0.037, grip_close=0.0), eyes
+        return UniversalRoboBackend(m, self.data, "L_grasp_site", self.l_jnt, _solve_l, _move_l, self.observe, grip_qadr=grip_qa, grip_open=0.037, grip_close=0.0, step_once_fn=_step_l, skills=skills), eyes
 
     def run_closed_loop(
         self, task: str | None = None, seed: int = 0, do_reset: bool = True,
         step_fn: Any = None, observe_fn: Any = None, phase_fn: Any = None,
         dag: dict[str, Any] | None = None, prompt: str = "", replan_fn: Any = None,
+        skills: dict[str, Any] | None = None,
     ) -> tuple[bool, float, str]:
         """RGB-only closed-loop bimanual pick-and-place, custom DAG steps, or `robo.*` Python policy."""
         if task is not None:
@@ -591,7 +688,7 @@ class BimanualYAMArena:
         if do_reset:
             self.reset(seed=seed)
         if isinstance(dag, dict) and dag.get("code"):
-            ub, eyes_y = self._make_robo_backend(step_fn=step_fn)
+            ub, eyes_y = self._make_robo_backend(step_fn=step_fn, skills=skills)
             ok_c, msg_c, _ = ub.run_policy_code(str(dag["code"]), eyes_y, ((0.05, -0.28, 0.005), (0.36, 0.28, 0.28)), replan_fn=replan_fn)
             return ok_c, round(self.ctrl_steps * 0.02, 2), msg_c
         steps_y = list((dag or {}).get("steps") or [])
@@ -721,8 +818,8 @@ class RebotArena:
         if top_rgb is None:
             self.renderer.update_scene(self.data, camera="top_cam")
             top_rgb = self.renderer.render().copy()
-        hsv, cid = cv2.cvtColor(top_rgb, cv2.COLOR_RGB2HSV), self.model.camera("top_cam").id
-        cpos, crot, fovy = self.data.cam_xpos[cid].copy(), self.data.cam_xmat[cid].reshape(3, 3).copy(), float(self.model.cam_fovy[cid])
+        hsv = cv2.cvtColor(top_rgb, cv2.COLOR_RGB2HSV)
+        cpos, crot, _, fovy = _nominal_cam_pose(self.model, "top_cam")
         masks = {
             "red": cv2.inRange(hsv, (0, 120, 80), (12, 255, 255)) | cv2.inRange(hsv, (168, 120, 80), (180, 255, 255)),
             "blue": cv2.inRange(hsv, (100, 120, 80), (130, 255, 255)),
@@ -785,27 +882,32 @@ class RebotArena:
         ok = all(by_c[t] for t in targets if t in by_c) and all(not by_c[o] for o in ("red", "blue") if o not in targets)
         return ok, f"red={pr.round(3).tolist()} blue={pb.round(3).tolist()}"
 
-    def _make_robo_backend(self, step_fn: Any = None) -> tuple[UniversalRoboBackend, Eyes]:
+    def _make_robo_backend(self, step_fn: Any = None, skills: dict[str, Any] | None = None) -> tuple[UniversalRoboBackend, Eyes]:
         def _solve_rb(tgt_xyz: np.ndarray, yaw: float = 0.0) -> np.ndarray:
             return self.solve_mink(tgt_xyz, yaw_override=(None if abs(yaw) < 1e-6 else yaw))
 
         def _move_rb(q_a: np.ndarray, g_v: float) -> None:
             self._move_smooth(q_a, g_v, 32, 8, step_fn)
 
-        cid = self.model.camera("top_cam").id
-        eyes = Eyes({"width": self.width, "height": self.height, "top_pos": self.data.cam_xpos[cid], "top_rot": self.data.cam_xmat[cid].reshape(3, 3), "top_quat": self.model.cam_quat[cid], "top_fovy": float(self.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
+        def _step_rb(q_a: np.ndarray, g_v: float) -> None:
+            fn = step_fn or self.step_ctrl
+            fn(np.concatenate([q_a, [g_v, -g_v]]))
+
+        t_pos, t_rot, t_quat, t_fovy = _nominal_cam_pose(self.model, "top_cam")
+        eyes = Eyes({"width": self.width, "height": self.height, "top_pos": t_pos, "top_rot": t_rot, "top_quat": t_quat, "top_fovy": t_fovy, "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
         grip_qa = int(self.model.jnt_qposadr[self.model.actuator_trnid[6, 0]])
-        return UniversalRoboBackend(self.model, self.data, "grasp_site", self.arm_jnt, _solve_rb, _move_rb, self.observe, grip_qadr=grip_qa, grip_open=0.042, grip_close=0.002), eyes
+        return UniversalRoboBackend(self.model, self.data, "grasp_site", self.arm_jnt, _solve_rb, _move_rb, self.observe, grip_qadr=grip_qa, grip_open=0.042, grip_close=0.002, step_once_fn=_step_rb, skills=skills), eyes
 
     def run_closed_loop(
         self, seed: int = 0, do_reset: bool = True, step_fn: Any = None, phase_fn: Any = None,
         targets: tuple[str, ...] = ("red", "blue"), dag: dict[str, Any] | None = None, replan_fn: Any = None,
+        skills: dict[str, Any] | None = None,
     ) -> tuple[bool, float, str]:
         """RGB-only closed-loop execution of `robo.*` code, Turn-0 DAG ops, or tray sort."""
         if do_reset:
             self.reset(seed=seed)
         if isinstance(dag, dict) and dag.get("code"):
-            ub, eyes_r = self._make_robo_backend(step_fn=step_fn)
+            ub, eyes_r = self._make_robo_backend(step_fn=step_fn, skills=skills)
             ok_c, msg_c, _ = ub.run_policy_code(str(dag["code"]), eyes_r, ((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)), replan_fn=replan_fn)
             if targets and self.check_success(targets=targets)[0]:
                 ok_c = True
@@ -911,13 +1013,26 @@ class RebotArena:
         _trim_ram()
 
 
-def _usd_link_geoms(prim: Any, mass_attr: float | None, default_len: float) -> list[str]:
-    """Convert UsdGeom shapes under a link prim into colliding MuJoCo geoms."""
+def _usd_link_geoms(prim: Any, mass_attr: float | None, default_len: float, mesh_assets: list[str] | None = None) -> list[str]:
+    """Convert UsdGeom shapes (including `UsdGeom.Mesh` convex hulls) under a link prim into colliding MuJoCo geoms."""
     from pxr import Usd, UsdGeom  # type: ignore
 
     geoms, rgba = [], 'contype="2" conaffinity="2" rgba="0.88 0.90 0.94 1"'
     for gp in [prim, *(c for c in prim.GetChildren() if "Joint" not in c.GetTypeName() and not c.IsA(UsdGeom.Xform) and not c.IsA(UsdGeom.Camera))]:
         ms = f' mass="{mass_attr:.4f}"' if (mass_attr and not geoms) else ""
+        if gp.IsA(UsdGeom.Mesh) and mesh_assets is not None:
+            pts = UsdGeom.Mesh(gp).GetPointsAttr().Get()
+            if pts is not None and len(pts) >= 4:
+                arr = np.asarray([[float(p[0]), float(p[1]), float(p[2])] for p in pts], dtype=np.float64)
+                if arr.ndim == 2 and arr.shape[1] == 3 and np.all(np.isfinite(arr)):
+                    if len(arr) > 200:
+                        idx = np.linspace(0, len(arr) - 1, 200, dtype=int)
+                        arr = arr[idx]
+                    mname = f"m_{re.sub(r'[^a-zA-Z0-9_]', '_', gp.GetPath().pathString.strip('/'))}"
+                    vtxt = " ".join(f"{x:.4f} {y:.4f} {z:.4f}" for x, y, z in arr)
+                    mesh_assets.append(f'<mesh name="{mname}" vertex="{vtxt}"/>')
+                    geoms.append(f'<geom type="mesh" mesh="{mname}"{ms} {rgba}/>')
+                    continue
         if gp.IsA(UsdGeom.Cube):
             sz = float(UsdGeom.Cube(gp).GetSizeAttr().Get() or 0.05) / 2.0
             geoms.append(f'<geom type="box" size="{sz:.4f} {sz:.4f} {sz:.4f}"{ms} {rgba}/>')
@@ -950,6 +1065,7 @@ def _parse_usd_with_pxr(usd_path: Path) -> tuple[list[dict[str, Any]], dict[str,
     arm_j_prims = [p for p in all_j if "grip" not in p.GetName().lower() and "finger" not in p.GetName().lower()]
     grip_j_prims = [p for p in all_j if "grip" in p.GetName().lower() or "finger" in p.GetName().lower()]
     parsed: list[dict[str, Any]] = []
+    mesh_assets: list[str] = []
     for i, jp in enumerate(arm_j_prims[:7]):
         is_slide = jp.IsA(UsdPhysics.PrismaticJoint)
         j_api = (UsdPhysics.PrismaticJoint if is_slide else UsdPhysics.RevoluteJoint)(jp)
@@ -971,8 +1087,8 @@ def _parse_usd_with_pxr(usd_path: Path) -> tuple[list[dict[str, Any]], dict[str,
         tr = xf.GetLocalTransformation().ExtractTranslation() if xf else (0.0, 0.0, 0.0)
         mass = float(UsdPhysics.MassAPI(lp).GetMassAttr().Get()) if lp.HasAPI(UsdPhysics.MassAPI) else None
         mass = mass if (mass is not None and np.isfinite(mass) and mass > 0.0) else None
-        parsed.append({"name": jp.GetName(), "jtype": "slide" if is_slide else "hinge", "axis": axis, "range": (lo, hi), "pos": [float(tr[0]), float(tr[1]), float(tr[2])], "mass": mass, "geoms": _usd_link_geoms(lp, mass, 0.14 if i > 0 else 0.08)})
-    extras: dict[str, Any] = {"cameras": [], "tcp_pos": None, "grip_joints": [p.GetName() for p in grip_j_prims[:2]]}
+        parsed.append({"name": jp.GetName(), "jtype": "slide" if is_slide else "hinge", "axis": axis, "range": (lo, hi), "pos": [float(tr[0]), float(tr[1]), float(tr[2])], "mass": mass, "geoms": _usd_link_geoms(lp, mass, 0.14 if i > 0 else 0.08, mesh_assets=mesh_assets)})
+    extras: dict[str, Any] = {"cameras": [], "tcp_pos": None, "grip_joints": [p.GetName() for p in grip_j_prims[:2]], "mesh_assets": mesh_assets}
     for cp in stage.Traverse():
         if cp.IsA(UsdGeom.Camera):
             xf = UsdGeom.Xformable(cp)
@@ -1027,9 +1143,10 @@ def _usda_to_mjcf(usd_path: Path) -> str:
             cam_xml += f'<camera name="{c["name"]}" pos="{cp[0]:.4f} {cp[1]:.4f} {cp[2]:.4f}" xyaxes="0 -1 0 1 0 0" fovy="{c["fovy"]:.1f}"/>'
         elif nested_open:
             nested_open[-1] += f'<camera name="{c["name"]}" pos="0.03 0 0.02" xyaxes="0 -1 0 0.3 0 0.95" fovy="{c["fovy"]:.1f}"/>'
+    mesh_xml = f'<asset>{"".join(extras.get("mesh_assets") or [])}</asset>' if extras.get("mesh_assets") else ""
     raw_xml = (
         f'<mujoco model="usd_{usd_path.stem}"><compiler angle="radian"/><option timestep="0.002" integrator="implicitfast" cone="elliptic" iterations="40"/>'
-        f'<worldbody>{cam_xml}{"".join(nested_open)}{"".join(reversed(nested_close))}</worldbody><actuator>{"".join(acts)}</actuator></mujoco>'
+        f'{mesh_xml}<worldbody>{cam_xml}{"".join(nested_open)}{"".join(reversed(nested_close))}</worldbody><actuator>{"".join(acts)}</actuator></mujoco>'
     )
     return _rig_custom_spec(mujoco.MjSpec.from_string(raw_xml)).to_xml()
 
@@ -1369,6 +1486,17 @@ class _LeRobotEnvBridge:
         q_rad, top, wrist = self.adapter._sync_from_obs(self.adapter.observe())
         return {"top_rgb": top, "wrist_rgb": wrist, "q_rad": q_rad}
 
+    def has_peek_rgb(self) -> bool:
+        return bool(hasattr(self.adapter.robot, "peek_rgb") and callable(self.adapter.robot.peek_rgb))
+
+    def peek_rgb(self) -> dict[str, Any]:
+        if self.has_peek_rgb():
+            raw = self.adapter.robot.peek_rgb()
+            top = raw.get("top_rgb", raw.get("top"))
+            wrist = raw.get("wrist_rgb", raw.get("wrist"))
+            return {"top_rgb": top, "wrist_rgb": wrist}
+        return {}
+
 
 class LeRobotAdapter:
     """Closed-loop LeRobot adapter: observe() -> Eyes -> Brain -> Spine IK + gripper -> send_action()."""
@@ -1400,6 +1528,9 @@ class LeRobotAdapter:
         self._spine.env = self._bridge
         jnames = list(self._spine.cfg.arm_joints) + [self._spine.cfg.gripper_joint]
         self._jnt_keys, self._cam_shape = [f"{j}.pos" for j in jnames], (240, 320, 3)
+
+    def register_skill(self, name: str, policy: Any) -> None:
+        self._spine.register_skill(name, policy)
 
     def close(self) -> None:
         if getattr(self, "_sim_env", None) is not None:
@@ -1492,7 +1623,7 @@ class LeRobotAdapter:
         return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
 
 
-def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | None = None, frame_cb: Any = None) -> RunResult:
+def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | None = None, frame_cb: Any = None, skills: dict[str, Any] | None = None) -> RunResult:
     """Execute multi-step closed-loop Eyes + Brain + mink QP IK on custom MJCF/URDF/USD."""
     t0, m = time.perf_counter(), spec["model"]
     d = spec.get("data") or mujoco.MjData(m)
@@ -1519,10 +1650,10 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
             wrist_rgb = np.zeros_like(top_rgb)
     finally:
         ren.close()
-    cid = m.camera(top_cam).id
+    t_pos, t_rot, t_quat, t_fovy = _nominal_cam_pose(m, top_cam)
     br = brain or Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json")
     ws_custom = ((0.06, -0.30, 0.005), (0.45, 0.30, 0.30))
-    eyes = Eyes({"width": 320, "height": 240, "top_pos": d.cam_xpos[cid], "top_rot": d.cam_xmat[cid].reshape(3, 3), "top_quat": m.cam_quat[cid], "top_fovy": float(m.cam_fovy[cid]), "wrist_fovy": 60.0}, priors=br.priors["active"], workspace_bounds=((0.06, 0.45), (-0.30, 0.30)))
+    eyes = Eyes({"width": 320, "height": 240, "top_pos": t_pos, "top_rot": t_rot, "top_quat": t_quat, "top_fovy": t_fovy, "wrist_fovy": 60.0}, priors=br.priors["active"], workspace_bounds=((0.06, 0.45), (-0.30, 0.30)))
     obbs = eyes.extract_top_obbs(top_rgb)
     jpg, oj = eyes.build_turn0_packet(top_rgb, wrist_rgb, obbs, use_webp=_want_webp())
     dag, _, tok = br.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=ws_custom)
@@ -1607,12 +1738,26 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
             finally:
                 r_obs.close()
 
+        def step_once(q_arm: np.ndarray, grip_val: float) -> None:
+            c1 = d.ctrl.copy()
+            for aid, val in zip(arm_act_ids, q_arm):
+                if aid >= 0:
+                    c1[aid] = val
+            for gid in grip_act_ids:
+                c1[gid] = grip_val
+            d.ctrl[:] = c1
+            mujoco.mj_step(m, d, nstep=5)
+            stride[0] += 1
+            if callable(frame_cb) and stride[0] % 15 == 0:
+                frame_cb(m, d, top_cam, w_cam)
+
         grip_qa_c = int(m.joint(grip_jnts[0]).qposadr[0]) if grip_jnts else None
         ub_c = UniversalRoboBackend(
             m, d, tcp_site, arm_jnts,
             lambda tgt, _y=0.0: solve_ik(tgt),
             lambda qa, gv: step_to(qa, gv, n_steps=50),
             _obs_custom, grip_qadr=grip_qa_c, grip_open=grip_open, grip_close=grip_close,
+            step_once_fn=step_once, skills=skills,
         )
         ok_c, msg_c, _ = ub_c.run_policy_code(str(dag["code"]), eyes, ws_custom)
         if callable(frame_cb):
@@ -1706,6 +1851,13 @@ class Harness:
     def __init__(self, backend: Any, name: str = "so101", allow_replan: bool | None = None) -> None:
         self.backend, self.name, self.allow_replan = backend, name, allow_replan
         self.brain = Brain(priors_path=ROOT / "artifacts" / f"{name.replace(':', '_')}_priors.json")
+        self.skills: dict[str, Any] = {}
+
+    def register_skill(self, name: str, policy: Any) -> None:
+        """Register a pluggable 50 Hz callable or LeRobot (.select_action) skill for `robo.skill(name)`."""
+        self.skills[str(name)] = policy
+        if isinstance(self.backend, LeRobotAdapter):
+            self.backend.register_skill(name, policy)
 
     @classmethod
     def from_robot(cls, target: str | Path = "bimanual_yam", allow_replan: bool | None = None, **kw: Any) -> Harness:
@@ -1736,20 +1888,20 @@ class Harness:
         if isinstance(env, BimanualYAMArena):
             env.task = "shape_sorting" if "sort" in low else "packing"
             obs = env.reset(seed=seed)
-            cid = env.model.camera("top_cam").id
-            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
+            t_pos, t_rot, t_quat, t_fovy = _nominal_cam_pose(env.model, "top_cam")
+            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": t_pos, "top_rot": t_rot, "top_quat": t_quat, "top_fovy": t_fovy, "wrist_fovy": 60.0}, workspace_bounds=((0.05, 0.36), (-0.28, 0.28)))
             obbs = eyes.extract_top_obbs(obs["top_cam"])
             jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["left_wrist_cam"], obbs, use_webp=_want_webp())
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.05, -0.28, 0.005), (0.36, 0.28, 0.28)))
             eyes.resolve_step_boxes(dag, obbs, top_rgb=obs["top_cam"])
             if is_noop_instruction(instruction):
                 return RunResult(False, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], "noop_instruction")
-            ok, sim_s, details = env.run_closed_loop(task=env.task, seed=seed, do_reset=False, dag=dag, prompt=instruction)
+            ok, sim_s, details = env.run_closed_loop(task=env.task, seed=seed, do_reset=False, dag=dag, prompt=instruction, skills=self.skills)
             return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "bimanual_yam", env.task, [0.0, 0.0], f"{details} sim_s={sim_s}")
         if isinstance(env, RebotArena):
             obs = env.reset(seed=seed)
-            cid = env.model.camera("top_cam").id
-            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": env.data.cam_xpos[cid], "top_rot": env.data.cam_xmat[cid].reshape(3, 3), "top_quat": env.model.cam_quat[cid], "top_fovy": float(env.model.cam_fovy[cid]), "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
+            t_pos, t_rot, t_quat, t_fovy = _nominal_cam_pose(env.model, "top_cam")
+            eyes = Eyes({"width": env.width, "height": env.height, "top_pos": t_pos, "top_rot": t_rot, "top_quat": t_quat, "top_fovy": t_fovy, "wrist_fovy": 60.0}, workspace_bounds=((0.10, 0.55), (-0.30, 0.30)))
             obbs = eyes.extract_top_obbs(obs["top_cam"])
             jpg, oj = eyes.build_turn0_packet(obs["top_cam"], obs["wrist_cam"], obbs)
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)))
@@ -1760,7 +1912,7 @@ class Harness:
                 explicit = tuple(c for c in ("red", "blue") if c in low)
                 from_dag = tuple(dict.fromkeys(str(s.get("target")) for s in dag.get("steps", []) if s.get("op") == "pick" and s.get("target") in ("red", "blue")))
                 targets = explicit if 0 < len(explicit) < 2 else (from_dag if (from_dag and _vlm_calls(self.brain) > 0) else ("red", "blue"))
-            ok, sim_s, details = env.run_closed_loop(seed=seed, do_reset=False, targets=targets, dag=dag)
+            ok, sim_s, details = env.run_closed_loop(seed=seed, do_reset=False, targets=targets, dag=dag, skills=self.skills)
             return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], f"{details} sim_s={sim_s}")
         if isinstance(env, SO101BenchEnv):
             task = instruction if instruction in TASKS else (
@@ -1787,6 +1939,7 @@ class Harness:
                     return eyes.resolve_step_boxes(d2, o_now, top_rgb=obs_now["top_rgb"])
                 replan_cb = _replan
             sp_s = Spine(env)
+            sp_s.skills.update(self.skills)
             res = sp_s.execute_dag(dag, eyes=eyes, priors=self.brain.priors["active"], replan_fn=replan_cb)
             ok, msg = env.check_success()
             is_motion_only = (
@@ -1801,4 +1954,4 @@ class Harness:
             self.brain.update_priors_sync(ok, res, obbs)
             sim_s = round(env.ctrl_steps * 0.02, 2)
             return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], f"{msg} sim_s={sim_s}")
-        return _run_custom_mujoco(self.backend, instruction, brain=self.brain)
+        return _run_custom_mujoco(self.backend, instruction, brain=self.brain, skills=self.skills)

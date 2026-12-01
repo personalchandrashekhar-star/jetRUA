@@ -427,13 +427,33 @@ def test_universal_robo_policy_all_embodiments_lerobot_grasp_and_mcp_annotations
         ym.close()
 
     usda_6 = tmp_path / "hover6.usda"
-    usda_6.write_text('#usda 1.0\ndef Xform "World" {\n' + "\n".join(f'  def PhysicsRevoluteJoint "j{i}" {{}}' for i in range(1, 7)) + "\n}\n")
+    usda_6.write_text(
+        '#usda 1.0\ndef Xform "World" {\n'
+        '  def Xform "link1" {\n'
+        '    def Mesh "arm_mesh" {\n'
+        '      point3f[] points = [(-0.02,-0.02,0),(0.02,-0.02,0),(0.02,0.02,0),(-0.02,0.02,0),(-0.02,-0.02,0.12),(0.02,-0.02,0.12),(0.02,0.02,0.12),(-0.02,0.02,0.12)]\n'
+        '    }\n'
+        '  }\n'
+        + "\n".join(f'  def PhysicsRevoluteJoint "j{i}" {{}}' for i in range(1, 7))
+        + "\n}\n"
+    )
     h_u = jetrua.Harness.from_robot(usda_6)
     try:
-        r_u = h_u.run(json.dumps(hover_dag))
+        h_u.register_skill("pose_ok", lambda obs: {"done": True} if obs["tcp_xyz"][2] > 0.10 else {"xyz": [0.25, 0.0, 0.15]})
+        h_u.register_skill("nan_bad", lambda _obs: {"xyz": [float("inf"), 0.0, 0.15]})
+        r_u = h_u.run(json.dumps({"task": "usd_check", "code": 'p = robo.pose([0.25, 0.0, 0.15])\nassert p["held"] is False\ns2 = robo.skill("nan_bad", steps=5)\ns1 = robo.skill("pose_ok", steps=10)\nassert s2["ok"] is False and s2["collision"] == "invalid_action" and s1["ok"] is True', "steps": []}))
         assert r_u.success is True and r_u.vlm_calls == 0
     finally:
         h_u.close()
+
+    h_rb = jetrua.Harness.from_robot("rebot")
+    try:
+        h_rb.register_skill("rb_short", lambda _obs: [0.0, 0.0])
+        h_rb.register_skill("rb_ok", lambda _obs: {"done": True})
+        r_rb = h_rb.run('b = robo.skill("rb_short", steps=5)\na = robo.skill("rb_ok", steps=5)\nassert b["ok"] is False and b["collision"] == "invalid_action" and a["ok"] is True')
+        assert r_rb.success is True
+    finally:
+        h_rb.close()
 
     # 3. LeRobotAdapter running low-level `robo.pose + robo.grasp` records grasp_history & reports actions_dispatched_hw_held
     class _StallGraspBot:

@@ -6,18 +6,21 @@ from pathlib import Path
 from typing import Any
 import numpy as np
 
-REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-2.5-flash")
-REFLEX_WATCHDOG_MODEL = os.environ.get("REFLEX_WATCHDOG_MODEL", "gemini-2.5-flash")
+REFLEX_ROBOT_MODEL = os.environ.get("REFLEX_ROBOT_MODEL", "gemini-4-neon-low")
+REFLEX_WATCHDOG_MODEL = os.environ.get("REFLEX_WATCHDOG_MODEL", "gemini-4-neon-low")
 VALID_OPS = ("singulate", "pick", "place", "sweep", "push", "pull", "move", "inspect", "pose")
 
 NEON_SYSTEM_PROMPT = (
     "You are jetRUA Turn-0 robot planner. Do NOT call any tools. Reply ONLY minified JSON: either "
     '{"task":str,"steps":[{"op":"singulate|pick|place|sweep|push|pull|move|inspect|pose","target":str,"xyz":[x,y,z],"goal_xyz":[x,y,z],"box_2d":[ymin,xmin,ymax,xmax],"goal_box_2d":[ymin,xmin,ymax,xmax],"yaw":rad,"pitch_deg":deg,"jaw_val":deg,"height_m":m,"parallax":bool,"wrap_mod90":bool,"stack_align":bool,"align_target":str,"dir_xy":[dx,dy]}]} '
-    'OR {"task":str,"code":"..."} (Python using robo.find/pose/grasp/open_jaw/pick/place/push/pull/escalate) when if/else recovery, arithmetic offsets, or raw 6-DoF pose(xyz,yaw,pitch_deg,jaw) control is needed. '
+    'OR {"task":str,"code":"..."} Python policy using `robo` (`find(name)->{"xyz":[x,y,z],"yaw":rad,"rim_xyz":[x,y,z],"rim_yaw":rad,"gap":m}|None`, '
+    '`pick(name_or_xyz,yaw=0.0,pursuit=False)->{"held":bool,"xyz":[x,y,z]}`, `place(name_or_xyz,stack_align=False)->dict`, '
+    '`push(start_xyz,goal_xyz)->dict`, `sweep(start_xyz,goal_xyz)->dict`, `pose(xyz,yaw=0.0,pitch_deg=None,jaw=None)->dict`, '
+    '`grasp(thin_rim=False)->{"held":bool}`, `open_jaw()->dict`, `track(color,steps=36)->dict`, `skill(name,steps=150)->dict`, `escalate(reason)`). '
     "Match exact object colors/types requested in task (never swap colors or grab a block when asked for the green tray/bin!). "
     "To pick the tray/bin itself, emit op=pick,target='bin' (auto-grasps thin rim wall); if asked to hold/keep in mid-air, omit place and append op=move,xyz=[x,y,0.165],jaw_val=6.0. "
     "For objects not in obbs, emit box_2d (0-1000) and optional height_m/pitch_deg (-35 for side-grasp). "
-    "For cube tasks: use exact color/zone name (red,orange,yellow,blue,purple,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick; when stacking A onto B, pick A then place with target=B,z=0.052,stack_align=true,align_target=B; sweep xyz=yellow,goal_xyz=green; if gap<0.015 emit singulate first."
+    "For cube tasks: use exact color/zone name (red,orange,yellow,blue,purple,bin,zone_red,zone_blue,zone_sweep), parallax=true on pick; when stacking A onto B, pick A then place with target=B,z=0.052,stack_align=true,align_target=B (or `robo.place(B, stack_align=True)`); sweep yellow onto green via `sweep`/`push`; if gap<0.015 singulate or separate first."
 )
 
 
@@ -39,9 +42,13 @@ class AgyNeonStream:
         if not agy:
             raise FileNotFoundError("agy CLI not found")
         self.close_proc()
+        agy_m = os.environ.get("AGY_MODEL") or (
+            self.model if (self.model and not self.model.startswith("gemini-2.") and " " not in self.model) else "gemini-4-neon-low"
+        )
+        self.model = agy_m
         cmd = [
             agy, "--dangerously-skip-permissions",
-            *(["--model", os.environ["AGY_MODEL"]] if os.environ.get("AGY_MODEL") else []),
+            *(["--model", agy_m] if agy_m else []),
             *(["--effort", os.environ["AGY_EFFORT"]] if os.environ.get("AGY_EFFORT") else []),
             "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json",
         ]
