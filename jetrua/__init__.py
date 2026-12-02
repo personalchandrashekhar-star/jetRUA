@@ -7,6 +7,7 @@ import sys
 from jetrua.brain import Brain, is_noop_instruction, mock_neon_plan, parse_and_clamp_dag
 from jetrua.dsl import RoboEscalate, RoboProxy, execute_policy_code, validate_policy_ast
 from jetrua.eyes import Eyes
+from jetrua.feetech import FeetechSO101
 from jetrua.llm import active_config, connect
 from jetrua.robots import (
     ASSETS_DIR,
@@ -37,6 +38,7 @@ __all__ = [
     "Brain",
     "EpisodeMetrics",
     "Eyes",
+    "FeetechSO101",
     "HOME_DEG",
     "Harness",
     "JOINTS",

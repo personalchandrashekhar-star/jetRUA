@@ -20,16 +20,15 @@ It runs on a **regular laptop CPU** (no GPU needed), uses **normal USB webcams**
 ### Paste Into Claude Code, Codex, or Cursor
 
 ```text
-Set up https://github.com/personalchandrashekhar-star/jetRUA end-to-end: clone it, install with `pip install -e .` (add `.[hw]` if a physical USB arm is plugged in), connect an LLM with `jetrua auth`, check detected hardware with `jetrua info`, and launch `jetrua`.
+Set up https://github.com/personalchandrashekhar-star/jetRUA end-to-end: clone it, install with `pip install -e .` (add `.[hw]` if a physical USB arm is plugged in—only adds lightweight `pyserial`, no PyTorch), check detected hardware with `jetrua info`, and launch `jetrua`.
 ```
 
 Or run locally:
 
 ```bash
 git clone https://github.com/personalchandrashekhar-star/jetRUA.git && cd jetRUA
-pip install -e .
-jetrua info                  # inspect detected USB arms, cameras, and LLM config
-jetrua                       # open the visual app (or: jetrua --robot rebot | bot.usd | arm.urdf)
+pip install -e .             # add ".[hw]" (~150 KB pyserial) if plugging in a USB arm
+jetrua                       # opens jetRUA app: paste your AI key + click "Set Home" right inside the UI
 ```
 
 ```python
@@ -58,9 +57,9 @@ Real-time continuous physics running on a laptop CPU:
 
 - **One AI call first time, instant repeat runs:** Most LLM robot demos call the model at every tiny step, racking up API bills and pausing for seconds mid-move. `jetRUA` asks the AI **once** for a short plan, runs smoothly on your laptop CPU, and remembers verified tasks so repeat commands run in `0s` with `0` extra AI calls.
 - **Works on a normal laptop with regular webcams:** No gaming GPU and no `$300` depth sensor required. Uses standard RGB camera feeds, aligns camera coordinates automatically by spotting its own moving gripper (no ChArUco boards or AprilTags), and uses two-height wrist checks on the `$110` SO-101.
-- **Installs in seconds, works out of the box:** Only needs three standard Python packages (`mujoco`, `numpy`, `opencv`). No ROS setup, no C++ compilation, and no driver headaches. Run `jetrua` to open the visual app: it automatically detects plugged-in USB arms and cameras, or starts in simulation if nothing is connected.
+- **Installs in seconds, works out of the box:** Only needs three standard Python packages (`mujoco`, `numpy`, `opencv`), and USB arm support (`pip install -e ".[hw]"`) only adds `pyserial` (~150 KB—no PyTorch, ROS, or C++ builds). Run `jetrua` to paste your AI key, zero your arm with one click (`Set Home`), or test immediately in simulation.
 - **Self-checking safety & clear feedback:** Tests grasp variations in background physics before moving so fingers don't clip bin walls or neighbors, stops if an object slips or slides off target, yields if you push the arm by hand, and explains blockers in plain English.
-- **Bring any AI model (cloud or free local):** Paste one API key for Claude, GPT, Gemini, or OpenRouter—or point it at a small free local model on Ollama (`moondream`, `qwen2.5vl:3b`). Also connects directly to **Claude Code**, **Codex**, and **Cursor**.
+- **Bring any AI model (cloud or free local):** Paste an API key for Claude, GPT, Gemini, or OpenRouter—or type `ollama` (`moondream`, `qwen2.5vl:3b`)—right inside the `jetrua` app (or via `jetrua auth`). Also connects directly to **Claude Code**, **Codex**, and **Cursor**.
 
 ---
 
@@ -72,13 +71,13 @@ Real-time continuous physics running on a laptop CPU:
 | **Other Robot Models** | `0` (offline) | **`2 / 2`** | Same control API tested on a 6-axis Seeed `reBot` arm and an imported `.usd` robot model |
 | **Controller & Camera Bump Stress Test** ([`test_tier0_bench.py`](./tests/test_tier0_bench.py)) | `0` (offline) | **`74 / 80` (`92.5%`)** | 80 simulated runs testing grasping, nudging touching blocks apart, and handling bumped cameras (`±2 cm / ±3.5°`) |
 
-All test scores and videos here were recorded in the MuJoCo physics simulator (full logs in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)). Built-in vision works best with distinct objects on an uncluttered desk; to drive a physical USB arm like the SO-101, install hardware support with `pip install -e ".[hw]"`.
+All test scores and videos here were recorded in the MuJoCo physics simulator (full logs in [`BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)). Built-in vision works best with distinct objects on an uncluttered desk; to drive a physical USB arm like the SO-101, install hardware support with `pip install -e ".[hw]"` (just `pyserial`, no PyTorch required).
 
 ---
 
 ## Desk Camera Setup
 
-Point any ordinary USB webcam at your desk from above or on a small tripod. There are no ChArUco boards, AprilTags, or manual scripts required—`jetRUA` spots its own moving gripper in the webcam feed to align 3D coordinates automatically in the background (see [`docs/HARDWARE_SETUP.md`](./docs/HARDWARE_SETUP.md) and [`CONNECT_LLM.md`](./CONNECT_LLM.md)).
+Point any ordinary USB webcam at your desk—propped on a mug, a stack of books, a small stand, or an overhead boom. There are no ChArUco boards, AprilTags, or external calibration tools required: click **Set Home** once inside `jetrua`, and `jetRUA` automatically aligns 3D webcam coordinates by spotting its own moving gripper (see [`docs/HARDWARE_SETUP.md`](./docs/HARDWARE_SETUP.md) and [`CONNECT_LLM.md`](./CONNECT_LLM.md)).
 
 <p align="center">
   <img src="./docs/assets/ideal_cam_setup_schematic.png" alt="Camera Setup Schematic" width="100%">

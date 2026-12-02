@@ -2,7 +2,9 @@
 
 **jetRUA** works out of the box with **every major cloud AI and small local Ollama models** from one pasted API key or endpoint URL—zero config files. Since each task takes **one AI call** (`1.15` on average with auto-retry), cloud runs cost fractions of a cent and small local models (`moondream`, `qwen2.5vl:3b`) run comfortably on everyday laptops.
 
-## Configure via CLI or Python
+## Configure via Studio App, CLI, or Python
+
+Click **AI** in the top bar of the `jetrua` window and paste any API key or Ollama URL directly—or set it via CLI/Python:
 
 ```bash
 jetrua auth "<PASTE_ANY_KEY_OR_URL>"

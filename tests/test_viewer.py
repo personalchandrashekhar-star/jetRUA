@@ -48,16 +48,18 @@ def _req(url: str, method: str = "GET", body: dict | None = None) -> dict:
         return json.loads(r.read().decode())
 
 
-def test_port_agnostic_viewer_toggle_refresh_prompt_and_save_traj() -> None:
-    prev = os.environ.get("REFLEX_VLM_MODE")
+def test_port_agnostic_viewer_toggle_refresh_prompt_and_save_traj(tmp_path: Path) -> None:
+    env_keys = ("REFLEX_VLM_MODE", "JETRUA_PROVIDER", "JETRUA_MODEL", "JETRUA_BASE_URL", "JETRUA_API_KEY", "GEMINI_API_KEY", "REFLEX_ROBOT_MODEL", "JETRUA_CACHE_DIR")
+    saved_env = {k: os.environ.get(k) for k in env_keys}
     os.environ["REFLEX_VLM_MODE"] = "mock"
-    srv1, rt1, url1 = start_viewer_server(port=0, probe_hw=False)
-    srv2, rt2, url2 = start_viewer_server(port=0, probe_hw=False)
+    os.environ["JETRUA_CACHE_DIR"] = str(tmp_path)
+    srv1, rt1, url1 = start_viewer_server(port=0, probe_hw=False, env_path=tmp_path / ".env")
+    srv2, rt2, url2 = start_viewer_server(port=0, probe_hw=False, env_path=tmp_path / ".env")
     try:
         # 1. Port-agnostic: two simultaneous instances pick distinct ephemeral ports cleanly
         assert url1 != url2
         html = urllib.request.urlopen(url1 + "/", timeout=5.0).read().decode()
-        assert "Save trajectory" in html and "Logs (" in html and "30000" in html
+        assert "Save trajectory" in html and "Logs (" in html and "30000" in html and "/api/auth" in html and "/api/hw/home" in html
 
         # 2. Initial state exposes sim cameras when probe_hw=False
         s0 = _req(url1 + "/api/state")
@@ -92,10 +94,32 @@ def test_port_agnostic_viewer_toggle_refresh_prompt_and_save_traj() -> None:
         saved_file = Path(__file__).resolve().parent.parent / saved["path"]
         assert saved_file.exists()
         saved_file.unlink(missing_ok=True)
+
+        # 6. In-app 1-paste AI key auth & 1-click Home + camera re-align controls
+        auth_res = _req(url1 + "/api/auth", "POST", {"key_or_url": "AIzaSyFakeStudioKey98765"})
+        assert auth_res["ok"] is True and auth_res["llm"] == "gemini" and auth_res["llm_needs_key"] is False
+        assert "AIzaSyFakeStudioKey98765" in (tmp_path / ".env").read_text()
+
+        from jetrua.feetech import FeetechSO101
+        from tests.test_generalization import MockFeetechTransport
+
+        mock_drv = FeetechSO101("/dev/tty.mock", transport=MockFeetechTransport({1: 2100, 2: 2200, 3: 1900, 4: 2048, 5: 2000, 6: 1950}), calib_path=tmp_path / "servo.json")
+        mock_drv.connect(configure=False)
+        rt1.hw_bot, rt1.serial_port, rt1.hw_calibrated = mock_drv, "/dev/tty.mock", False
+        assert _req(url1 + "/api/state")["hw_calibrated"] is False
+        home_res = _req(url1 + "/api/hw/home", "POST", {})
+        assert home_res["ok"] is True and home_res["hw_calibrated"] is True
+        realign_res = _req(url1 + "/api/hw/realign_cam", "POST", {})
+        assert realign_res["ok"] is True
+        for _ in range(60):
+            if not _req(url1 + "/api/state")["busy"]:
+                break
+            time.sleep(0.05)
     finally:
         srv1.shutdown(); rt1.close()
         srv2.shutdown(); rt2.close()
-        if prev is None:
-            os.environ.pop("REFLEX_VLM_MODE", None)
-        else:
-            os.environ["REFLEX_VLM_MODE"] = prev
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v

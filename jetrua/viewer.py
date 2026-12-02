@@ -25,6 +25,8 @@ import webbrowser
 
 import jetrua
 from jetrua.brain import default_cache_path
+from jetrua.feetech import FeetechSO101, has_any_servo_calibration
+from jetrua.llm import ENV_PATH, active_config, connect as connect_llm_cfg
 from jetrua.robots import Harness
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,27 +90,35 @@ def _is_builtin_camera(name: str) -> bool:
 def probe_hardware_summary(max_cams: int = 4) -> dict[str, Any]:
     """Fast non-intrusive probe of USB serial arms, camera names, and calibration caches for `jetrua info`."""
     ports = _find_serial_ports()
-    cal_dir = Path.home() / ".cache" / "huggingface" / "lerobot" / "calibration" / "robots" / "so_follower"
-    servo_cal = cal_dir.is_dir() and any(cal_dir.glob("*.json"))
+    servo_cal = has_any_servo_calibration()
     cam_names = _probe_camera_names(max_cams=max_cams)
     cams = [{"index": idx, "name": name, "builtin": _is_builtin_camera(name)} for idx, name in sorted(cam_names.items())]
     cam_aligned = bool(CAM_CALIB_PATH.exists() or default_cache_path("cam_auto_calib").exists())
-    return {
+    serial_hint = ""
+    for p in ports:
+        if not os.access(p, os.R_OK | os.W_OK):
+            serial_hint = f"USB arm detected on {p}, but OS blocked access — run: sudo usermod -aG dialout $USER (then log out & back in)"
+            break
+    out: dict[str, Any] = {
         "serial_ports": ports,
         "servo_calibrated": bool(servo_cal),
         "cameras": cams,
         "camera_aligned": cam_aligned,
     }
+    if serial_hint:
+        out["serial_hint"] = serial_hint
+    return out
 
 
 class ViewerRuntime:
     """Port-agnostic camera + robot runtime with mandatory 30s modality refresh & trajectory recording."""
 
-    def __init__(self, probe_hw: bool = True, max_cams: int = 4, robot: str = "so101") -> None:
+    def __init__(self, probe_hw: bool = True, max_cams: int = 4, robot: str = "so101", env_path: Path | None = None) -> None:
         self.lock = threading.RLock()
         self.probe_hw = probe_hw
         self.max_cams = max_cams
         self.sim_robot = str(robot or "so101").strip() or "so101"
+        self.env_path = env_path if env_path is not None else ENV_PATH
         self._allowed_robots = {"so101", "rebot", self.sim_robot}
         self._stop = False
 
@@ -122,6 +132,7 @@ class ViewerRuntime:
 
         # Hardware / Sim state (lazy MuJoCo sim on worker thread avoids macOS CGL cross-thread deadlocks & 0 idle RAM)
         self.serial_port: str | None = None
+        self.serial_hint: str = ""
         self.hw_bot: Any = None
         self.hw_calibrated: bool = False
         self.torque_on: bool = False
@@ -171,20 +182,30 @@ class ViewerRuntime:
                     self._log("Hardware arm disconnected — switched to MuJoCo sim")
                 elif ports and self.hw_bot is None and not self.busy:
                     try:
-                        from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
-                        cfg = SO101FollowerConfig(port=ports[0], id="so101_follower", use_degrees=True)
-                        bot = SO101Follower(cfg)
-                        bot.bus.connect()
-                        self.hw_calibrated = bot.calibration_fpath.exists()
-                        if self.hw_calibrated and bot.calibration:
-                            bot.bus.write_calibration(bot.calibration)
-                        bot.bus.disable_torque()
-                        self.hw_bot, self.serial_port, self.torque_on = bot, ports[0], False
+                        try:
+                            bot: Any = FeetechSO101(ports[0])
+                            bot.connect(configure=True)
+                            self.hw_calibrated = bool(bot.calibrated)
+                        except RuntimeError as rt_err:
+                            if "Missing 'pyserial'" not in str(rt_err):
+                                raise
+                            from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
+                            cfg = SO101FollowerConfig(port=ports[0], id="so101_follower", use_degrees=True)
+                            bot = SO101Follower(cfg)
+                            bot.bus.connect()
+                            self.hw_calibrated = bot.calibration_fpath.exists()
+                            if self.hw_calibrated and bot.calibration:
+                                bot.bus.write_calibration(bot.calibration)
+                            bot.bus.disable_torque()
+                        self.hw_bot, self.serial_port, self.torque_on, self.serial_hint = bot, ports[0], False, ""
                         self.disabled_cams -= self._auto_muted_phys
                         self._auto_muted_phys.clear()
                         self._log(f"Connected arm on {ports[0]}")
                         if not self.hw_calibrated:
-                            self._log("Warning: Servo zeros not calibrated yet — run 'lerobot-calibrate' once if arm angles look shifted.")
+                            self._log("New arm connected — hold arm in upright L-shape (jaw closed) and click 'Set Home' once.")
+                    except PermissionError:
+                        self.serial_hint = f"USB arm detected on {ports[0]}, but Linux blocked access — run: sudo usermod -aG dialout $USER (then log out & back in)"
+                        self._log(self.serial_hint)
                     except Exception as exc:
                         self._log(f"Serial probe ({ports[0]}): {exc}")
 
@@ -345,6 +366,70 @@ class ViewerRuntime:
                 self._log(f"Disabled {cid}")
             return self.refresh_modalities(reason="toggle")
 
+    def connect_llm(self, key_or_url: str, model: str | None = None) -> dict[str, Any]:
+        raw = str(key_or_url or "").strip()
+        if not raw:
+            return {"ok": False, "error": "Paste an API key, Ollama/vLLM URL, or 'ollama'"}
+        if raw.lower() == "mock":
+            os.environ["REFLEX_VLM_MODE"] = "mock"
+            self._log("Switched AI to offline mock mode")
+            return {**self.state(), "ok": True, "provider": "mock", "model": "mock"}
+        try:
+            res = connect_llm_cfg(raw, model=(model or None), env_path=self.env_path)
+            os.environ["REFLEX_VLM_MODE"] = "live"
+            self._log(f"Connected AI: {res['provider']} ({res['model']})")
+            return {**self.state(), **res}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def calibrate_home_pose(self) -> dict[str, Any]:
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "error": "Stop current motion before setting Home"}
+            if self.hw_bot is None:
+                return {"ok": False, "error": "No USB robot arm connected"}
+            if not hasattr(self.hw_bot, "calibrate_zero_pose"):
+                return {"ok": False, "error": "Run `lerobot-calibrate` for this LeRobot device"}
+            try:
+                self.hw_bot.calibrate_zero_pose()
+                self.hw_calibrated = True
+                self.torque_on = False
+                default_cache_path("cam_auto_calib").unlink(missing_ok=True)
+                self._hw_calib_attempted = False
+                self.status = "Home pose saved (Ready)"
+                self._log("Home pose saved! Camera will auto-align on your first run.")
+                return {**self.state(), "ok": True}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+    def realign_camera(self) -> dict[str, Any]:
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "error": "Wait for current move to finish"}
+            default_cache_path("cam_auto_calib").unlink(missing_ok=True)
+            self._hw_calib_attempted = False
+            if self.hw_bot is None:
+                self._log("Cleared saved camera alignment")
+                return {**self.state(), "ok": True}
+            self.busy = True
+            self.status = "Aligning camera with gripper..."
+            self._log(self.status)
+
+        def _cal_worker() -> None:
+            try:
+                ok_c, details, msg = self._execute_hw("", time.perf_counter(), [], calibrate_only=True)
+                self.status = "Camera aligned (Ready)" if ok_c else (msg or "Camera alignment incomplete")
+                if details:
+                    self._log(details)
+            except Exception as exc:
+                self.status = f"Error: {exc}"
+                self._log(self.status)
+            finally:
+                self.busy = False
+
+        threading.Thread(target=_cal_worker, daemon=True).start()
+        return {**self.state(), "ok": True}
+
     def set_robot(self, robot: str) -> dict[str, Any]:
         with self.lock:
             if self.busy:
@@ -497,7 +582,7 @@ class ViewerRuntime:
                 ren.close()
             h.close()
 
-    def _execute_hw(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str, str]:
+    def _execute_hw(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]], calibrate_only: bool = False) -> tuple[bool, str, str]:
         phys_ids = [cid for cid, m in self.cameras.items() if m.get("enabled") and m.get("healthy") and cid.startswith("cam_")]
         active_ids = phys_ids or [cid for cid, m in self.cameras.items() if m.get("enabled") and m.get("healthy")]
         if len(active_ids) <= 1:
@@ -516,8 +601,10 @@ class ViewerRuntime:
 
             def get_joint_positions(self) -> dict[str, float]:
                 """Fast 50 Hz encoder-only read used by `step_ctrl` (zero sleep, zero frame copies)."""
-                obs: dict[str, float] = {}
                 with self.rt.lock:
+                    if hasattr(self.rt.hw_bot, "read_positions_deg"):
+                        return dict(self.rt.hw_bot.read_positions_deg())
+                    obs: dict[str, float] = {}
                     for j in JOINTS:
                         v = float(self.rt.hw_bot.bus.read("Present_Position", j, normalize=self.rt.hw_calibrated))
                         obs[f"{j}.pos"] = v if self.rt.hw_calibrated else (v - 2048.0) * 360.0 / 4096.0
@@ -547,11 +634,15 @@ class ViewerRuntime:
                     if not self.rt.torque_on:
                         self.rt.hw_bot.bus.enable_torque()
                         self.rt.torque_on = True
-                    q_deg = []
-                    for j in JOINTS:
-                        val = float(action.get(f"{j}.pos", 0.0))
-                        self.rt.hw_bot.bus.write("Goal_Position", j, val, normalize=self.rt.hw_calibrated)
-                        q_deg.append(round(val, 2))
+                    if hasattr(self.rt.hw_bot, "write_positions_deg"):
+                        self.rt.hw_bot.write_positions_deg(action)
+                        q_deg = [round(float(action.get(f"{j}.pos", 0.0)), 2) for j in JOINTS]
+                    else:
+                        q_deg = []
+                        for j in JOINTS:
+                            val = float(action.get(f"{j}.pos", 0.0))
+                            self.rt.hw_bot.bus.write("Goal_Position", j, val, normalize=self.rt.hw_calibrated)
+                            q_deg.append(round(val, 2))
                 steps_rec.append({"t_s": round(time.perf_counter() - t0, 4), "q_deg": q_deg})
                 rem = 0.02 - (time.perf_counter() - t_step)
                 if rem > 0.0005:
@@ -568,6 +659,14 @@ class ViewerRuntime:
         )
         try:
             auto_cal_file = default_cache_path("cam_auto_calib")
+            if calibrate_only:
+                if top_id is None:
+                    return False, "No active desk camera to align", "Plug in a USB webcam or enable a camera first."
+                self._hw_calib_attempted = True
+                cal = h.backend.auto_calibrate_hardware(log_fn=self._log)
+                if cal is not None:
+                    return True, f"Camera aligned (RMSE {cal['reproj_rmse_px']} px)", "Camera aligned (Ready)"
+                return False, "Couldn't see gripper in enough poses", "Couldn't spot the gripper clearly — make sure the whole arm is visible."
             if not self._hw_calib_attempted and not CAM_CALIB_PATH.exists() and not auto_cal_file.exists() and top_id is not None:
                 self._hw_calib_attempted = True
                 self.status = "Aligning camera with gripper (one-time ~8s setup)..."
@@ -605,11 +704,18 @@ class ViewerRuntime:
             for m in self.cameras.values()
         ]
         sim_lbl = Path(self.sim_robot).name if Path(self.sim_robot).suffix else self.sim_robot
+        cfg = active_config()
+        vlm_mode = os.environ.get("REFLEX_VLM_MODE", "live")
+        agy_ok = shutil.which("agy") is not None
+        llm_needs_key = (vlm_mode != "mock") and (not cfg.get("configured") or (cfg.get("provider") == "ultra" and not agy_ok))
         return {
             "mode": f"so101 · {Path(self.serial_port).name}" if self.serial_port else f"{sim_lbl} · sim",
             "sim_robot": self.sim_robot,
             "available_robots": list(dict.fromkeys(["so101", "rebot", self.sim_robot])),
             "hardware": self.serial_port is not None,
+            "hw_calibrated": bool(self.hw_calibrated),
+            "cam_aligned": bool(CAM_CALIB_PATH.exists() or default_cache_path("cam_auto_calib").exists()),
+            "serial_hint": self.serial_hint,
             "busy": self.busy,
             "status": self.status,
             "cameras": cams_out,
@@ -618,7 +724,9 @@ class ViewerRuntime:
             "last_saved_path": self.last_saved_path,
             "refresh_epoch": self.refresh_epoch,
             "next_refresh_s": rem,
-            "llm": jetrua.active_config().get("provider", "ultra"),
+            "llm": "mock" if vlm_mode == "mock" else cfg.get("provider", "ultra"),
+            "llm_model": "mock" if vlm_mode == "mock" else cfg.get("model", ""),
+            "llm_needs_key": bool(llm_needs_key),
         }
 
     def close(self) -> None:
@@ -669,6 +777,25 @@ VIEWER_HTML = """<!DOCTYPE html>
   .refresh-btn:hover { background:var(--bg-hover); color:var(--text-primary); border-color:var(--border-strong); }
   .refresh-glyph { color:var(--text-secondary); font-size:12px; display:inline-block; transition:transform 240ms; }
   .refresh-btn.spinning .refresh-glyph { transform:rotate(180deg); }
+  .ai-btn { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px; background:var(--bg-canvas); border:1px solid var(--border); border-radius:4px; color:var(--text-secondary); font-family:var(--font-mono); font-size:10.5px; cursor:pointer; }
+  .ai-btn:hover { background:var(--bg-hover); color:var(--text-primary); border-color:var(--border-strong); }
+  .ai-btn.warn { border-color:rgba(245,158,11,0.45); color:#fcd34d; background:rgba(245,158,11,0.08); }
+  .ai-dot { width:5px; height:5px; border-radius:50%; background:var(--green); }
+  .ai-btn.warn .ai-dot { background:var(--amber); }
+  .ai-popover { position:fixed; top:42px; right:12px; z-index:40; width:390px; max-width:calc(100vw - 24px); background:var(--bg-panel); border:1px solid var(--border-strong); border-radius:6px; padding:10px 12px; box-shadow:0 12px 32px rgba(0,0,0,0.45); display:none; flex-direction:column; gap:8px; }
+  .ai-popover.open { display:flex; }
+  .ai-popover-title { font-size:11.5px; font-weight:600; color:var(--text-primary); display:flex; justify-content:space-between; align-items:center; }
+  .ai-popover-hint { font-size:11px; color:var(--text-secondary); }
+  .ai-popover-row { display:flex; gap:6px; }
+  .ai-key-input { flex:1; height:28px; padding:0 9px; background:var(--bg-canvas); border:1px solid var(--border-strong); border-radius:4px; color:var(--text-primary); font-family:var(--font-mono); font-size:11px; outline:none; }
+  .ai-key-input:focus { border-color:var(--accent); }
+  .btn-primary { height:28px; padding:0 12px; background:var(--accent); border:none; border-radius:4px; color:#fff; font-family:var(--font-sans); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .btn-primary:hover { filter:brightness(1.1); }
+  .setup-banner { display:none; align-items:center; justify-content:space-between; gap:12px; padding:7px 12px; background:rgba(245,158,11,0.10); border-bottom:1px solid rgba(245,158,11,0.28); color:#fde68a; font-size:11.5px; flex-shrink:0; }
+  .setup-banner.open { display:flex; }
+  .btn-amber { height:24px; padding:0 10px; background:rgba(245,158,11,0.20); border:1px solid rgba(245,158,11,0.48); border-radius:4px; color:#fef3c7; font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .btn-amber:hover { background:rgba(245,158,11,0.32); }
+  .hw-only { display:none; }
   .tile-grid { flex:1; min-height:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1px; background:var(--border); }
   .tile-grid.single { grid-template-columns:1fr; }
   .tile-grid.three { grid-template-columns:repeat(3,minmax(0,1fr)); }
@@ -717,6 +844,12 @@ VIEWER_HTML = """<!DOCTYPE html>
 
     <div class="topbar-right">
       <span class="status-inline" id="statusInline"></span>
+      <button class="btn-subtle hw-only" id="setHomeBtn" title="Zero motors to upright L-pose (jaw closed)">Set Home</button>
+      <button class="btn-subtle hw-only" id="realignCamBtn" title="Re-align webcam after moving or bumping it">Re-align cam</button>
+      <button class="ai-btn" id="aiBtn" title="Configure AI API key or local Ollama model">
+        <span class="ai-dot"></span>
+        <span id="aiTxt">AI</span>
+      </button>
       <button class="btn-subtle" id="saveTrajBtn" disabled title="Save trajectory of last run">
         <svg viewBox="0 0 16 16"><path d="M3 13h10M8 2v8M5 7l3 3 3-3"/></svg>
         <span id="saveTrajTxt">Save trajectory</span>
@@ -727,6 +860,23 @@ VIEWER_HTML = """<!DOCTYPE html>
       </button>
     </div>
   </header>
+
+  <div class="setup-banner" id="setupBanner">
+    <span id="setupBannerMsg"></span>
+    <button class="btn-amber" id="bannerActionBtn" style="display:none">Set Home</button>
+  </div>
+
+  <div class="ai-popover" id="aiPopover">
+    <div class="ai-popover-title">
+      <span>Connect AI Model</span>
+      <span style="color:var(--text-muted);font-weight:400;font-size:10.5px">Saved locally in .env</span>
+    </div>
+    <div class="ai-popover-hint" id="aiHint">Paste a Claude, OpenAI, Gemini, or OpenRouter API key — or type 'ollama' for free local models.</div>
+    <div class="ai-popover-row">
+      <input class="ai-key-input" id="aiKeyInput" type="password" placeholder="sk-ant-... / AIza... / sk-... / ollama / http://..." />
+      <button class="btn-primary" id="aiSaveBtn">Save</button>
+    </div>
+  </div>
 
   <main class="tile-grid" id="tileGrid"></main>
 
@@ -802,7 +952,7 @@ function renderCameras(cameras, epoch) {
     empty.className = 'empty-state';
     empty.textContent = disabled.length
       ? 'All cameras hidden — click a + chip above to enable or ↻ to scan'
-      : 'No cameras detected — plug in a camera or click ↻ (auto-scans every 30s)';
+      : 'No camera detected — plug in any USB webcam and prop it on a mug, stack of books, or stand looking down at the desk (or click ↻)';
     grid.appendChild(empty);
     return;
   }
@@ -832,14 +982,42 @@ function renderCameras(cameras, epoch) {
   });
 }
 
+let lastNeedsKey = false;
 function applyState(s) {
   if (!s || !s.cameras) return;
+  lastNeedsKey = !!s.llm_needs_key;
   const pill = document.getElementById('modePill');
   pill.className = 'status-pill' + (s.busy ? ' busy' : '');
   document.getElementById('modeTxt').textContent = s.busy ? `${s.mode} · running` : `${s.mode} · ready`;
   const rsel = document.getElementById('robotSelect');
   rsel.style.display = s.hardware ? 'none' : 'inline-block';
   rsel.disabled = !!s.busy;
+
+  const aiBtn = document.getElementById('aiBtn');
+  aiBtn.className = 'ai-btn' + (s.llm_needs_key ? ' warn' : '');
+  document.getElementById('aiTxt').textContent = s.llm_needs_key ? 'Set AI key' : `AI · ${s.llm || 'ready'}`;
+
+  const showHw = !!s.hardware;
+  document.getElementById('setHomeBtn').style.display = showHw ? 'inline-flex' : 'none';
+  document.getElementById('realignCamBtn').style.display = showHw ? 'inline-flex' : 'none';
+  document.getElementById('setHomeBtn').disabled = !!s.busy;
+  document.getElementById('realignCamBtn').disabled = !!s.busy;
+
+  const banner = document.getElementById('setupBanner');
+  const bMsg = document.getElementById('setupBannerMsg');
+  const bBtn = document.getElementById('bannerActionBtn');
+  if (s.serial_hint) {
+    banner.className = 'setup-banner open';
+    bMsg.textContent = s.serial_hint;
+    bBtn.style.display = 'none';
+  } else if (showHw && !s.hw_calibrated) {
+    banner.className = 'setup-banner open';
+    bMsg.textContent = 'One-time setup: Gently hold the arm in an upright L-shape pointing straight forward (gripper closed), then click Set Home.';
+    bBtn.style.display = 'inline-block';
+    bBtn.disabled = !!s.busy;
+  } else {
+    banner.className = 'setup-banner';
+  }
   const avail = s.available_robots || ['so101', 'rebot'];
   const rSig = JSON.stringify(avail);
   if (rsel.dataset.sig !== rSig) {
@@ -893,6 +1071,46 @@ document.getElementById('robotSelect').onchange = (ev) => { apiPost('/api/robot'
 document.getElementById('stopBtn').onclick = () => apiPost('/api/stop').then(applyState);
 document.getElementById('logsToggle').onclick = () => document.getElementById('logsDrawer').classList.toggle('collapsed');
 
+async function runSetHome() {
+  const res = await apiPost('/api/hw/home');
+  if (!res.ok && res.error) alert(res.error);
+  applyState(res);
+}
+document.getElementById('setHomeBtn').onclick = runSetHome;
+document.getElementById('bannerActionBtn').onclick = runSetHome;
+document.getElementById('realignCamBtn').onclick = async () => {
+  const res = await apiPost('/api/hw/realign_cam');
+  if (!res.ok && res.error) alert(res.error);
+  syncState();
+};
+
+const aiPop = document.getElementById('aiPopover');
+const aiInp = document.getElementById('aiKeyInput');
+function toggleAiPopover(forceOpen) {
+  const open = forceOpen === undefined ? !aiPop.classList.contains('open') : !!forceOpen;
+  aiPop.classList.toggle('open', open);
+  if (open) aiInp.focus();
+}
+document.getElementById('aiBtn').onclick = () => toggleAiPopover();
+async function saveAiKey() {
+  const val = aiInp.value.trim();
+  if (!val) return;
+  const res = await apiPost('/api/auth', {key_or_url: val});
+  if (res.ok) {
+    aiInp.value = '';
+    toggleAiPopover(false);
+    applyState(res);
+    document.getElementById('promptInput').focus();
+  } else {
+    document.getElementById('aiHint').textContent = res.error || 'Could not save key';
+  }
+}
+document.getElementById('aiSaveBtn').onclick = saveAiKey;
+aiInp.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') saveAiKey();
+  if (ev.key === 'Escape') toggleAiPopover(false);
+});
+
 document.getElementById('saveTrajBtn').onclick = async () => {
   const txt = document.getElementById('saveTrajTxt');
   const d = await apiPost('/api/save_trajectory');
@@ -905,6 +1123,11 @@ document.getElementById('saveTrajBtn').onclick = async () => {
 
 document.getElementById('promptInput').addEventListener('keydown', async (ev) => {
   if (ev.key !== 'Enter') return;
+  if (lastNeedsKey) {
+    toggleAiPopover(true);
+    document.getElementById('aiHint').textContent = 'Add an AI key (or type "ollama" / "mock") once, then press Enter to run.';
+    return;
+  }
   const inp = ev.target, val = inp.value.trim();
   if (!val) return;
   inp.select();
@@ -921,9 +1144,9 @@ syncState();
 </html>"""
 
 
-def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool = True, robot: str = "so101") -> tuple[ThreadingHTTPServer, ViewerRuntime, str]:
+def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool = True, robot: str = "so101", env_path: Path | None = None) -> tuple[ThreadingHTTPServer, ViewerRuntime, str]:
     """Start port-agnostic HTTP server (`port=0` picks any free OS port automatically)."""
-    rt = ViewerRuntime(probe_hw=probe_hw, robot=robot)
+    rt = ViewerRuntime(probe_hw=probe_hw, robot=robot, env_path=env_path)
     csrf_token = secrets.token_urlsafe(24)
     allowed_hosts = {"127.0.0.1", "localhost", "::1", host.lower()}
     actual_port_box = [port]
@@ -1042,6 +1265,15 @@ def start_viewer_server(host: str = "127.0.0.1", port: int = 0, probe_hw: bool =
                 self._send_json(res_r, 200 if res_r.get("ok", True) else 400)
             elif u.path == "/api/stop":
                 self._send_json(rt.stop_motion())
+            elif u.path == "/api/auth":
+                res_a = rt.connect_llm(str(body.get("key_or_url") or ""), model=body.get("model"))
+                self._send_json(res_a, 200 if res_a.get("ok", True) else 400)
+            elif u.path == "/api/hw/home":
+                res_h = rt.calibrate_home_pose()
+                self._send_json(res_h, 200 if res_h.get("ok", True) else 400)
+            elif u.path == "/api/hw/realign_cam":
+                res_c = rt.realign_camera()
+                self._send_json(res_c, 200 if res_c.get("ok", True) else 400)
             elif u.path == "/api/save_trajectory":
                 self._send_json(rt.save_last_trajectory())
             else:

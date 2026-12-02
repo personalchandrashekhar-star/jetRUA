@@ -543,3 +543,127 @@ def test_hw_auto_calib_builtin_cam_filter_and_cli_info(tmp_path: Path, capsys: A
             os.environ.pop("JETRUA_CACHE_DIR", None)
         else:
             os.environ["JETRUA_CACHE_DIR"] = prev_cache
+
+
+class MockFeetechTransport:
+    """Byte-level Feetech STS3215 Protocol 0 emulator verifying real packet framing & homing math."""
+
+    def __init__(self, initial_actual: dict[int, int]) -> None:
+        self.actual = dict(initial_actual)
+        self.regs: dict[int, dict[int, int]] = {
+            mid: {7: 0, 9: 0, 11: 4095, 31: 0, 33: 0, 40: 0, 55: 0}
+            for mid in initial_actual
+        }
+        self._rx = bytearray()
+
+    @staticmethod
+    def _dec(raw: int, bit: int) -> int:
+        mag = raw & ((1 << bit) - 1)
+        return -mag if ((raw >> bit) & 1) else mag
+
+    def _present(self, mid: int) -> int:
+        h = self._dec(self.regs[mid][31], 11)
+        return (self.actual[mid] - h) % 4096
+
+    def _emit_status(self, mid: int, params: list[int]) -> None:
+        core = [mid, len(params) + 2, 0, *params]
+        self._rx.extend([0xFF, 0xFF, *core, (~sum(core)) & 0xFF])
+
+    def write(self, data: bytes) -> int:
+        assert len(data) >= 6 and data[0] == 0xFF and data[1] == 0xFF
+        sid, plen, inst = data[2], data[3], data[4]
+        assert data[-1] == ((~sum(data[2:-1])) & 0xFF)
+        params = list(data[5:-1])
+        assert len(params) + 2 == plen
+        if inst == 0x01:
+            if sid in self.regs:
+                self._emit_status(sid, [])
+        elif inst == 0x02:
+            addr, nb = params[0], params[1]
+            v = self._present(sid) if addr == 56 else self.regs[sid].get(addr, 0)
+            self._emit_status(sid, [v & 0xFF] if nb == 1 else [v & 0xFF, (v >> 8) & 0xFF])
+        elif inst == 0x03:
+            addr, vals = params[0], params[1:]
+            val = vals[0] if len(vals) == 1 else (vals[0] | (vals[1] << 8))
+            self.regs[sid][addr] = val
+            if addr == 42:
+                h = self._dec(self.regs[sid][31], 11)
+                goal = self._dec(val, 15)
+                self.actual[sid] = (goal + h) % 4096
+        elif inst == 0x82:
+            addr, nb, ids = params[0], params[1], params[2:]
+            for mid in ids:
+                v = self._present(mid) if addr == 56 else self.regs[mid].get(addr, 0)
+                self._emit_status(mid, [v & 0xFF] if nb == 1 else [v & 0xFF, (v >> 8) & 0xFF])
+        elif inst == 0x83:
+            addr, nb = params[0], params[1]
+            stride = 1 + nb
+            for k in range(2, len(params), stride):
+                mid = params[k]
+                val = params[k + 1] if nb == 1 else (params[k + 1] | (params[k + 2] << 8))
+                self.regs[mid][addr] = val
+                if addr == 42:
+                    h = self._dec(self.regs[mid][31], 11)
+                    goal = self._dec(val, 15)
+                    self.actual[mid] = (goal + h) % 4096
+        return len(data)
+
+    def read(self, n: int) -> bytes:
+        out = bytes(self._rx[:n])
+        del self._rx[:n]
+        return out
+
+    def close(self) -> None:
+        return None
+
+
+def test_direct_feetech_protocol_zero_pose_calib_and_lightweight_hw_extra(tmp_path: Path) -> None:
+    import tomllib
+    from jetrua.feetech import FeetechSO101, L_POSE_DEG, SO101_MOTOR_IDS
+    from jetrua.robots import HOME_DEG, JOINTS, ROOT
+
+    pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    hw_deps = {d.split(">=")[0].split("<")[0].strip().lower() for d in pyproj["project"]["optional-dependencies"]["hw"]}
+    assert hw_deps == {"pyserial"}
+
+    # Arbitrary uncentered servo horn assembly positions near wraparound edges (0 / 4095)
+    mock = MockFeetechTransport({1: 3900, 2: 120, 3: 2950, 4: 1800, 5: 40, 6: 3100})
+    drv = FeetechSO101("/dev/tty.mock", transport=mock, calib_path=tmp_path / "so101_servo_calib.json")
+    try:
+        drv.connect(configure=True)
+        assert drv.calibrated is False
+        assert drv.ping(1) is True
+
+        # 1-click L-pose calibration centers motors & aligns to L_POSE_DEG twice idempotently
+        drv.calibrate_zero_pose()
+        assert drv.calibrated is True and (tmp_path / "so101_servo_calib.json").exists()
+        pos0 = drv.read_positions_deg()
+        for j in JOINTS:
+            assert abs(pos0[f"{j}.pos"] - L_POSE_DEG[j]) < 0.12
+
+        drv.calibrate_zero_pose()
+        pos1 = drv.read_positions_deg()
+        for j in JOINTS:
+            assert abs(pos1[f"{j}.pos"] - L_POSE_DEG[j]) < 0.12
+
+        # SYNC_WRITE + SYNC_READ roundtrip at real HOME_DEG (including negative joint angles)
+        cmd = {f"{j}.pos": float(HOME_DEG[i]) for i, j in enumerate(JOINTS)}
+        drv.write_positions_deg(cmd)
+        obs = drv.read_positions_deg()
+        for j in JOINTS:
+            assert abs(obs[f"{j}.pos"] - cmd[f"{j}.pos"]) < 0.15
+
+        # Also verify backward-compatible raw->deg math for legacy LeRobot calibration dicts
+        drv.calibration = {
+            "mode": "lerobot",
+            "motors": {
+                j: {"id": SO101_MOTOR_IDS[j], "drive_mode": 0, "homing_offset": 0, "range_min": 500, "range_max": 3500}
+                for j in JOINTS
+            },
+        }
+        tick_neg90 = drv._deg_to_raw("shoulder_lift", -90.0)
+        assert abs(drv._raw_to_deg("shoulder_lift", tick_neg90) + 90.0) < 0.25
+        tick_jaw = drv._deg_to_raw("gripper", 35.0)
+        assert abs(drv._raw_to_deg("gripper", tick_jaw) - 35.0) < 0.5
+    finally:
+        drv.disconnect()

@@ -16,7 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 usd = ["usd-core>=24.0"]
-hw = ["lerobot", "feetech-servo-sdk"]
+hw = ["pyserial>=3.5"]
+lerobot = ["lerobot", "feetech-servo-sdk"]
 desktop = ["pywebview>=5.0"]
 
 [project.scripts]

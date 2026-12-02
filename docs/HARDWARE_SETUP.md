@@ -1,24 +1,24 @@
 # Real Hardware & Camera Setup Guide (Any Robot Arm)
 
-`jetRUA` controls robot arms using regular USB webcams—both in the built-in simulator (`SO-101`, Seeed `reBot` B601, and drop-in URDF/USD/MJCF files) and on physical **LeRobot** USB arms (`SO-101` works automatically in `jetrua`, or any custom arm via `Harness.from_lerobot`)—no depth camera, gaming GPU, or ROS setup required.
+`jetRUA` controls robot arms using regular USB webcams—both in the built-in simulator (`SO-101`, Seeed `reBot` B601, and drop-in URDF/USD/MJCF files) and on physical **SO-101** USB arms directly over `pyserial` (~150 KB, no PyTorch, ROS, or `lerobot` download needed—custom LeRobot arms also work via `Harness.from_lerobot`).
 
-To map 2D webcam pixels onto your desk accurately (`Eyes.top_pixel_to_xy`), mount your main webcam on a fixed overhead boom or desk tripod and run a 60-second 4-point click calibration once.
+No ChArUco boards, AprilTags, or tripods are required: prop your webcam on anything elevated that won't wiggle during a run, click **Set Home** once in `jetrua`, and `jetRUA` automatically spots its own moving gripper to align camera coordinates in ~8 seconds.
 
 ---
 
-## Camera Mounting Options (Schematic)
+## Camera Setup (Works With Any Desk Prop)
 
 <p align="center">
-  <img src="./assets/ideal_cam_setup_schematic.png" alt="Ideal World Camera Setup — Top-Down & Side Elevation Schematic" width="100%">
+  <img src="./assets/ideal_cam_setup_schematic.png" alt="Ideal World Camera Setup — Overhead or Elevated Corner View" width="100%">
 </p>
 
-`jetRUA`'s ray-plane math supports **both** a true overhead mount and an angled desk tripod. Higher elevation angles reduce depth-to-XY projection error ($\Delta xy = \Delta z / \tan\theta$):
+`jetRUA` solves full 3D camera angle and lens field-of-view automatically (`solvePnPRansac` + FOV sweep), so both overhead mounts and diagonal side views work out of the box:
 
-| Setup | Elevation ($\theta$) | Recommended Distance | Occlusion Risk | Projection Error per 1 cm Z error |
-| :--- | :---: | :---: | :---: | :---: |
-| **Option A: Overhead Boom (Best)** | `75° – 90°` | `1.5× – 2.0×` arm reach above table (`45–70 cm` for SO-101) | Minimal | `< 2.5 mm` |
-| **Option B: High Side/Front Tripod (Works)** | `40° – 60°` | `1.5× – 2.5×` arm reach diagonally from workspace center | Low (park arm at Home for Turn 0) | `6 – 12 mm` (refined to `< 2 mm` by wrist parallax) |
-| **Avoid: Low Side / Laptop Lid** | `< 30°` | — | High (arm & tall objects block view; lid moves) | `> 17 mm` |
+| Setup | Elevation ($\theta$) | What Works | Projection Error |
+| :--- | :---: | :--- | :---: |
+| **No-Rig Desk Prop (Easiest)** | `35° – 60°` | Clip a regular USB webcam onto a coffee mug, stack of books, or monitor shelf looking diagonally down at the arm + objects | Refined `< 2 mm` by two-height wrist checks |
+| **Overhead Boom / Clamp (Best)** | `75° – 90°` | Desk clamp arm `45–70 cm` above the table | `< 2.5 mm` with minimal occlusion |
+| **Avoid: Low Surface Level** | `< 25°` | Arm links block objects behind them (and laptop lid webcams shift whenever bumped) | High occlusion |
 
 ### Side View Schematic (Robot-Agnostic)
 
@@ -71,39 +71,24 @@ To map 2D webcam pixels onto your desk accurately (`Eyes.top_pixel_to_xy`), moun
 
 ---
 
-## 3-Step Hardware Checklist
+## 3-Step First Run
 
-### 1. Calibrate Robot Servos (Match Model Zero Pose)
-Run your robot's native calibration (e.g. LeRobot `so_follower` calibration) slowly and make sure the **zero (`0°`) pose** matches the URDF/MJCF model's zero pose (`shoulder_pan` straight forward, arm upright/level). Even a `5–8°` zero offset shifts IK by `2–3 cm` on the desk.
-
-### 2. Automatic Camera Alignment (No ChArUco Boards or AprilTags)
-Unlike traditional ROS setups, you **do not** need printed ChArUco boards, AprilTags, or rulers. When connected to a real webcam + arm, `jetRUA` detects its own moving gripper jaw via `auto_calibrate_from_frames` (`solvePnPRansac` + automatic lens FOV fit) and silently caches both camera pose and per-arm Z/sag offsets under `~/.jetrua/`.
-
-If you ever want to pre-compute a static offline file instead, you can optionally pass `>= 4` known 3D-2D correspondences to `jetrua.calibrate_top_camera(...)`:
-
-```python
-import jetrua
-
-# Optional offline calibration helper (not required for normal use)
-jetrua.calibrate_top_camera(
-    points_3d=[
-        [0.14, -0.10, 0.0],
-        [0.30, -0.10, 0.0],
-        [0.30,  0.10, 0.0],
-        [0.14,  0.10, 0.0],
-    ],
-    pixels_uv=[
-        [180, 120], [460, 125], [470, 290], [175, 285]
-    ],
-    width=640,
-    height=360,
-    fovy=58.0,
-    save_path="~/.jetrua/cam_auto_calib.json",
-)
+### 1. Plug In & Install (`~150 KB`, No PyTorch)
+```bash
+pip install -e ".[hw]"
+jetrua
 ```
+**Quick OS / cable notes if no USB arm appears:**
+- **MacBooks & Waveshare boards:** Many SO-101 servo boards don't negotiate straight **USB-C to USB-C** cables—use a USB-A-to-USB-C cable through a cheap USB-A hub/adapter if no port shows up.
+- **Linux permissions:** If `/dev/ttyACM0` shows `Permission denied`, run `sudo usermod -aG dialout $USER` and log out and back in once.
 
-### 3. Always Preflight with `dry_run=True` First
-Before sending live torque commands, run one `dry_run=True` episode to verify vision, Turn-0 planning, and MuJoCo IK safely without moving the real arm:
+### 2. One-Click `Set Home` Inside `jetrua` (Zero CLI Tools)
+Motors start limp whenever idle so you can pose the arm safely by hand. On a brand-new arm, gently hold the arm in an **upright L-shape pointing straight forward with the gripper closed**, then click **Set Home** in the `jetrua` window once. *(If you already calibrated earlier with HuggingFace LeRobot, `jetRUA` automatically detects and loads that file too.)*
+
+### 3. Automatic Camera Alignment (No Tags or Clicks)
+No ChArUco boards, AprilTags, or corner clicks needed. On your first prompt, `jetRUA` spots its own moving gripper across 6 mid-air poses (`~8s` one-time setup) and caches the camera alignment in `~/.jetrua/cam_auto_calib.json`. Bump or move your webcam later? Just click **Re-align cam** in the top bar.
+
+For Python scripts (`Harness.from_lerobot`), you can also test safely first with `dry_run=True`:
 
 ```python
 import jetrua
