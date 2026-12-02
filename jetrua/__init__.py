@@ -30,7 +30,7 @@ from jetrua.robots import (
     query_memory_mb,
 )
 from jetrua.spine import HOME_DEG, SO101_CFG, Spine, solve_ik_generic
-from jetrua.viewer import run_viewer, start_viewer_server
+from jetrua.viewer import probe_hardware_summary, run_viewer, start_viewer_server
 
 __all__ = [
     "ASSETS_DIR",
@@ -98,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         import json
 
         ram_mb, vram_mb = query_memory_mb()
-        print(json.dumps({"llm": active_config(), "ram_mb": ram_mb, "vram_mb": vram_mb, "robots": ["so101", "rebot", "*.usd/*.urdf/*.xml"]}, indent=2))
+        hw = probe_hardware_summary()
+        print(json.dumps({"llm": active_config(), "ram_mb": ram_mb, "vram_mb": vram_mb, "robots": ["so101", "rebot", "*.usd/*.urdf/*.xml"], **hw}, indent=2))
         return 0
     if ns.cmd == "auth":
         import json

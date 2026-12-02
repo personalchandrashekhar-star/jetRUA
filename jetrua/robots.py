@@ -1498,6 +1498,53 @@ class LeRobotAdapter:
             self._custom_cams = load_camera_calibration(default_cache_path("cam_auto_calib"))
         return cal
 
+    def auto_calibrate_hardware(self, log_fn: Any = None, settle_s: float = 0.08) -> dict[str, Any] | None:
+        """One-time 6-pose mid-air jaw-wiggle self-calibration for uncalibrated real webcams."""
+        if hasattr(self.robot, "get_observation"):
+            obs0 = self.observe()
+            self._jnt_keys = self._resolve_jnt_keys(obs0)
+            self._sync_joints_only(obs0)
+        jaw_gid = mujoco.mj_name2id(self._sim_env.model, mujoco.mjtObj.mjOBJ_GEOM, "moving_jaw_box3")
+        poses = (
+            ([0.16, -0.10, 0.07], 0.0),
+            ([0.26, -0.10, 0.08], 0.0),
+            ([0.26, 0.10, 0.07], 0.0),
+            ([0.16, 0.10, 0.06], 0.0),
+            ([0.21, -0.04, 0.15], 0.2),
+            ([0.23, 0.05, 0.14], -0.2),
+        )
+        fk_pts: list[np.ndarray] = []
+        pairs: list[tuple[np.ndarray, np.ndarray]] = []
+        for xyz, yaw in poses:
+            self._spine.move_tcp(np.array(xyz, dtype=np.float64), yaw, jaw_val=self._spine.cfg.jaw_max, speed=0.12)
+            if settle_s > 0 and not self.dry_run:
+                time.sleep(settle_s)
+            obs_open = self._spine.env.observe()
+            rgb_open = obs_open.get("top_rgb") if isinstance(obs_open, dict) else None
+            p_open = (self._sim_env.data.geom_xpos[jaw_gid] if jaw_gid >= 0 else self._sim_env.data.site_xpos[self._spine.site_id]).copy()
+
+            q_arm = self._sim_env.data.qpos[self._spine.qadr[: self._spine.n_arm]].copy()
+            self._spine.move_to_joints(q_arm, self._spine.cfg.jaw_min, speed=0.14)
+            if settle_s > 0 and not self.dry_run:
+                time.sleep(settle_s)
+            obs_closed = self._spine.env.observe()
+            rgb_closed = obs_closed.get("top_rgb") if isinstance(obs_closed, dict) else None
+            p_closed = (self._sim_env.data.geom_xpos[jaw_gid] if jaw_gid >= 0 else self._sim_env.data.site_xpos[self._spine.site_id]).copy()
+
+            if isinstance(rgb_open, np.ndarray) and isinstance(rgb_closed, np.ndarray):
+                fk_pts.append(0.5 * (p_open + p_closed))
+                pairs.append((rgb_open, rgb_closed))
+        self._spine.move_to_joints(np.deg2rad(HOME_DEG[: self._spine.n_arm]), self._spine.cfg.jaw_max, speed=0.14)
+        cal_path = default_cache_path("cam_auto_calib")
+        cal = auto_calibrate_from_frames(fk_pts, pairs, fovy=None, save_path=cal_path)
+        if cal is not None:
+            self._custom_cams = load_camera_calibration(cal_path)
+            if callable(log_fn):
+                log_fn(f"Camera aligned automatically (RMSE {cal['reproj_rmse_px']} px, FOV {int(cal['top_fovy'])} deg)")
+        elif callable(log_fn):
+            log_fn("Couldn't see the gripper in enough poses — using default overhead view (ensure whole arm is visible).")
+        return cal
+
     def close(self) -> None:
         if getattr(self, "_sim_env", None) is not None:
             self._sim_env.close()

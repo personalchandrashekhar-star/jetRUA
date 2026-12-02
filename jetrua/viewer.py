@@ -24,6 +24,7 @@ import numpy as np
 import webbrowser
 
 import jetrua
+from jetrua.brain import default_cache_path
 from jetrua.robots import Harness
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,6 +60,47 @@ def _find_serial_ports() -> list[str]:
     return sorted(dict.fromkeys(out))
 
 
+def _probe_camera_names(max_cams: int = 4) -> dict[int, str]:
+    """Best-effort OS camera device names without opening VideoCapture LEDs."""
+    names: dict[int, str] = {}
+    try:
+        if sys.platform == "darwin":
+            raw = subprocess.check_output(["system_profiler", "SPCameraDataType", "-json"], stderr=subprocess.DEVNULL, text=True, timeout=2.0)
+            items = json.loads(raw).get("SPCameraDataType") or []
+            for idx, item in enumerate(items[:max_cams]):
+                if isinstance(item, dict) and item.get("_name"):
+                    names[idx] = str(item["_name"]).strip()
+        elif sys.platform.startswith("linux"):
+            for idx in range(max_cams):
+                p = Path(f"/sys/class/video4linux/video{idx}/name")
+                if p.exists():
+                    names[idx] = p.read_text().strip()
+    except Exception:
+        pass
+    return names
+
+
+def _is_builtin_camera(name: str) -> bool:
+    low = (name or "").lower()
+    return any(k in low for k in ("facetime", "built-in", "integrated", "continuity", "iphone", "ir camera", "front camera"))
+
+
+def probe_hardware_summary(max_cams: int = 4) -> dict[str, Any]:
+    """Fast non-intrusive probe of USB serial arms, camera names, and calibration caches for `jetrua info`."""
+    ports = _find_serial_ports()
+    cal_dir = Path.home() / ".cache" / "huggingface" / "lerobot" / "calibration" / "robots" / "so_follower"
+    servo_cal = cal_dir.is_dir() and any(cal_dir.glob("*.json"))
+    cam_names = _probe_camera_names(max_cams=max_cams)
+    cams = [{"index": idx, "name": name, "builtin": _is_builtin_camera(name)} for idx, name in sorted(cam_names.items())]
+    cam_aligned = bool(CAM_CALIB_PATH.exists() or default_cache_path("cam_auto_calib").exists())
+    return {
+        "serial_ports": ports,
+        "servo_calibrated": bool(servo_cal),
+        "cameras": cams,
+        "camera_aligned": cam_aligned,
+    }
+
+
 class ViewerRuntime:
     """Port-agnostic camera + robot runtime with mandatory 30s modality refresh & trajectory recording."""
 
@@ -74,6 +116,8 @@ class ViewerRuntime:
         self.cameras: dict[str, dict[str, Any]] = {}
         self.disabled_cams: set[str] = set()
         self._auto_muted_phys: set[str] = set()
+        self._user_toggled_cams: set[str] = set()
+        self._hw_calib_attempted: bool = False
         self.frames: dict[str, np.ndarray] = {}
 
         # Hardware / Sim state (lazy MuJoCo sim on worker thread avoids macOS CGL cross-thread deadlocks & 0 idle RAM)
@@ -139,14 +183,19 @@ class ViewerRuntime:
                         self.disabled_cams -= self._auto_muted_phys
                         self._auto_muted_phys.clear()
                         self._log(f"Connected arm on {ports[0]}")
+                        if not self.hw_calibrated:
+                            self._log("Warning: Servo zeros not calibrated yet — run 'lerobot-calibrate' once if arm angles look shifted.")
                     except Exception as exc:
                         self._log(f"Serial probe ({ports[0]}): {exc}")
 
                 # 2. Re-probe physical cameras 0..max_cams-1 regardless of prior state
+                cam_names = _probe_camera_names(self.max_cams)
                 seen_phys = False
                 for idx in range(self.max_cams):
                     cid = f"cam_{idx}"
+                    dev_name = cam_names.get(idx, "").strip()
                     role = "wrist" if idx == 0 else ("overhead" if idx == 1 else "side")
+                    lbl = f"cam_{idx} · {dev_name[:20]} · {role}" if dev_name else f"cam_{idx} · {role}"
                     if cid in self.disabled_cams:
                         old = self.cameras.get(cid)
                         if old and old.get("cap") is not None:
@@ -155,7 +204,7 @@ class ViewerRuntime:
                             except Exception:
                                 pass
                         if cid in self.cameras:
-                            self.cameras[cid].update({"enabled": False, "healthy": False, "cap": None})
+                            self.cameras[cid].update({"enabled": False, "healthy": False, "cap": None, "label": lbl})
                             seen_phys = True
                         continue
 
@@ -168,7 +217,7 @@ class ViewerRuntime:
                             self.disabled_cams.add(cid)
                             self._auto_muted_phys.add(cid)
                             self.cameras[cid] = {
-                                "id": cid, "index": idx, "label": f"cam_{idx} · {role}",
+                                "id": cid, "index": idx, "label": lbl,
                                 "enabled": False, "healthy": False, "last_ts": time.time(), "cap": None,
                             }
                         continue
@@ -191,7 +240,7 @@ class ViewerRuntime:
                         if ok and bgr is not None:
                             self.frames[cid] = _crop_16x9_resize(bgr, 640, 360)
                             self.cameras[cid] = {
-                                "id": cid, "index": idx, "label": f"cam_{idx} · {role}",
+                                "id": cid, "index": idx, "label": lbl,
                                 "enabled": True, "healthy": True, "last_ts": time.time(), "cap": new_cap,
                             }
                             seen_phys = True
@@ -201,6 +250,28 @@ class ViewerRuntime:
                                 self.cameras[cid].update({"healthy": False, "cap": None})
                     else:
                         seen_phys = True
+
+                # Auto-mute built-in laptop/Continuity cameras when external USB cameras are attached in hardware mode
+                if self.hw_bot is not None:
+                    phys_on = [c for cid_c, c in self.cameras.items() if cid_c.startswith("cam_") and c.get("enabled")]
+                    ext_on = [c for c in phys_on if not _is_builtin_camera(cam_names.get(int(c.get("index", -1)), str(c.get("label", ""))))]
+                    if ext_on:
+                        for c in phys_on:
+                            cid_b = str(c["id"])
+                            b_name = cam_names.get(int(c.get("index", -1)), str(c.get("label", "")))
+                            if _is_builtin_camera(b_name) and cid_b not in self._user_toggled_cams:
+                                if c.get("cap") is not None:
+                                    try:
+                                        c["cap"].release()
+                                    except Exception:
+                                        pass
+                                c.update({"enabled": False, "healthy": False, "cap": None})
+                                self.disabled_cams.add(cid_b)
+                                self._log(f"Auto-muted built-in camera ({b_name}) — click + chip to re-enable")
+                    rem_on = [c for cid_c, c in self.cameras.items() if cid_c.startswith("cam_") and c.get("enabled")]
+                    if len(rem_on) == 1:
+                        dn = cam_names.get(int(rem_on[0].get("index", -1)), "").strip()
+                        rem_on[0]["label"] = f"{rem_on[0]['id']} · {dn[:20]} · overhead" if dn else f"{rem_on[0]['id']} · overhead"
 
                 # Only hide sim cameras when a physical robot is actually connected and physical cameras exist
                 if self.hw_bot is not None and seen_phys:
@@ -255,6 +326,7 @@ class ViewerRuntime:
 
     def toggle_camera(self, cid: str, enable: bool | None = None) -> dict[str, Any]:
         with self.lock:
+            self._user_toggled_cams.add(cid)
             want_on = (cid in self.disabled_cams) if enable is None else bool(enable)
             if want_on:
                 self.disabled_cams.discard(cid)
@@ -426,9 +498,16 @@ class ViewerRuntime:
             h.close()
 
     def _execute_hw(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str, str]:
-        active_ids = [cid for cid, m in self.cameras.items() if m.get("enabled") and m.get("healthy")]
-        wrist_id = "cam_0" if "cam_0" in active_ids else (active_ids[0] if active_ids else None)
-        top_id = "cam_1" if "cam_1" in active_ids else (active_ids[-1] if active_ids else wrist_id)
+        phys_ids = [cid for cid, m in self.cameras.items() if m.get("enabled") and m.get("healthy") and cid.startswith("cam_")]
+        active_ids = phys_ids or [cid for cid, m in self.cameras.items() if m.get("enabled") and m.get("healthy")]
+        if len(active_ids) <= 1:
+            top_id = active_ids[0] if active_ids else None
+            wrist_id = None
+        else:
+            ext_ids = [cid for cid in active_ids if not _is_builtin_camera(str(self.cameras.get(cid, {}).get("label", "")))]
+            pool = ext_ids if len(ext_ids) >= 2 else active_ids
+            wrist_id = pool[0]
+            top_id = pool[-1]
 
         class _Bridge:
             def __init__(self, rt: ViewerRuntime) -> None:
@@ -488,6 +567,12 @@ class ViewerRuntime:
             dry_run=False,
         )
         try:
+            auto_cal_file = default_cache_path("cam_auto_calib")
+            if not self._hw_calib_attempted and not CAM_CALIB_PATH.exists() and not auto_cal_file.exists() and top_id is not None:
+                self._hw_calib_attempted = True
+                self.status = "Aligning camera with gripper (one-time ~8s setup)..."
+                self._log(self.status)
+                h.backend.auto_calibrate_hardware(log_fn=self._log)
             res = h.run(prompt)
             return res.success, res.details, res.message
         finally:

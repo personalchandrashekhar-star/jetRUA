@@ -481,3 +481,65 @@ def test_invisible_ux_auto_aim_jaw_wiggle_calib_skill_cache_and_plain_errors(tmp
     msg_miss = explain_failure("pick the purple cube", False, "", obbs=[{"kind": "cube", "color": "red", "xyz": [0.22, 0.0, 0.018]}])
     assert "purple" in msg_miss
     assert callable(from_robot)
+
+
+def test_hw_auto_calib_builtin_cam_filter_and_cli_info(tmp_path: Path, capsys: Any) -> None:
+    import json
+    import os
+    import mujoco
+    from jetrua import JOINTS, SO101BenchEnv, from_lerobot, main
+    from jetrua.robots import _euler_to_quat, _quat_mul
+    from jetrua.viewer import _is_builtin_camera
+
+    assert _is_builtin_camera("FaceTime HD Camera") is True
+    assert _is_builtin_camera("Logitech BRIO") is False and _is_builtin_camera("USB 2.0 Camera") is False
+
+    # Simulated physical SO-101 robot with tilted webcam + zero prior cam calibration
+    sim = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    prev_cache = os.environ.get("JETRUA_CACHE_DIR")
+    os.environ["JETRUA_CACHE_DIR"] = str(tmp_path)
+    try:
+        sim.reset(seed=0)
+        sim.model.cam_pos[sim.top_cam_id] = sim.cam_pos0[sim.top_cam_id] + np.array([0.035, -0.04, 0.025])
+        sim.model.cam_quat[sim.top_cam_id] = _quat_mul(sim.cam_quat0[sim.top_cam_id], _euler_to_quat(*np.deg2rad([5.0, -4.0, 6.0])))
+        mujoco.mj_forward(sim.model, sim.data)
+
+        class _SimHWBot:
+            def get_joint_positions(self) -> dict[str, float]:
+                return {f"{j}.pos": float(np.rad2deg(sim.data.qpos[sim.qadr[i]])) for i, j in enumerate(JOINTS)}
+
+            def get_observation(self) -> dict[str, Any]:
+                obs = self.get_joint_positions()
+                sim.renderer.update_scene(sim.data, camera="top_cam")
+                obs["top"] = sim.renderer.render().copy()
+                obs["wrist"] = np.zeros_like(obs["top"])
+                return obs
+
+            def send_action(self, action: dict[str, float]) -> dict[str, float]:
+                q = np.deg2rad([action[f"{j}.pos"] for j in JOINTS])
+                sim.data.qpos[sim.qadr], sim.data.ctrl[sim.act_ids] = q, q
+                mujoco.mj_forward(sim.model, sim.data)
+                return action
+
+        adapter = from_lerobot(_SimHWBot(), dry_run=False)
+        try:
+            assert adapter._custom_cams is None
+            logs: list[str] = []
+            cal = adapter.auto_calibrate_hardware(log_fn=logs.append, settle_s=0.0)
+            assert cal is not None and cal["reproj_rmse_px"] < 6.0
+            assert adapter._custom_cams is not None and (tmp_path / "cam_auto_calib.json").exists()
+            assert any("aligned automatically" in m for m in logs)
+        finally:
+            adapter.close()
+
+        rc = main(["info"])
+        assert rc == 0
+        info = json.loads(capsys.readouterr().out)
+        assert {"llm", "serial_ports", "servo_calibrated", "cameras", "camera_aligned"}.issubset(info)
+        assert info["camera_aligned"] is True
+    finally:
+        sim.close()
+        if prev_cache is None:
+            os.environ.pop("JETRUA_CACHE_DIR", None)
+        else:
+            os.environ["JETRUA_CACHE_DIR"] = prev_cache
