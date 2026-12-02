@@ -56,10 +56,10 @@ Real-time continuous physics running on a laptop CPU:
 
 ## Why jetRUA
 
-- **One AI call per task, not a slow back-and-forth:** Most LLM robot demos call the model at every tiny step, racking up API bills and pausing for seconds mid-move. `jetRUA` asks the AI **once** for a short plan, runs the whole motion smoothly on your laptop CPU, and only asks the AI again if the arm misses or gets stuck.
-- **Works on a normal laptop with regular webcams:** No gaming GPU and no `$300` depth sensor required. Uses standard RGB camera feeds—and on arms with a wrist camera (like the `$110` SO-101), checks from two heights to judge distance before grabbing.
+- **One AI call first time, instant repeat runs:** Most LLM robot demos call the model at every tiny step, racking up API bills and pausing for seconds mid-move. `jetRUA` asks the AI **once** for a short plan, runs smoothly on your laptop CPU, and remembers verified tasks so repeat commands run in `0s` with `0` extra AI calls.
+- **Works on a normal laptop with regular webcams:** No gaming GPU and no `$300` depth sensor required. Uses standard RGB camera feeds, aligns camera coordinates automatically by spotting its own moving gripper (no ChArUco boards or AprilTags), and uses two-height wrist checks on the `$110` SO-101.
 - **Installs in seconds, works out of the box:** Only needs three standard Python packages (`mujoco`, `numpy`, `opencv`). No ROS setup, no C++ compilation, and no driver headaches. Run `jetrua` to open the visual app: it automatically detects plugged-in USB arms and cameras, or starts in simulation if nothing is connected.
-- **Safety-checked before moving:** Tests every move in a fast background physics simulation first so the arm doesn't hit the table or bin walls, stops automatically if an object slips, and yields if you push the arm by hand.
+- **Self-checking safety & clear feedback:** Tests grasp variations in background physics before moving so fingers don't clip bin walls or neighbors, stops if an object slips or slides off target, yields if you push the arm by hand, and explains blockers in plain English.
 - **Bring any AI model (cloud or free local):** Paste one API key for Claude, GPT, Gemini, or OpenRouter—or point it at a small free local model on Ollama (`moondream`, `qwen2.5vl:3b`). Also connects directly to **Claude Code**, **Codex**, and **Cursor**.
 
 ---
@@ -78,7 +78,7 @@ All test scores and videos here were recorded in the MuJoCo physics simulator (f
 
 ## Desk Camera Setup
 
-Point an ordinary USB webcam at your desk from above or on a small tripod, click 4 corners once to calibrate (`jetrua.calibrate_top_camera`), and you're set — see [`docs/HARDWARE_SETUP.md`](./docs/HARDWARE_SETUP.md) and [`CONNECT_LLM.md`](./CONNECT_LLM.md).
+Point any ordinary USB webcam at your desk from above or on a small tripod. There are no ChArUco boards, AprilTags, or manual scripts required—`jetRUA` spots its own moving gripper in the webcam feed to align 3D coordinates automatically in the background (see [`docs/HARDWARE_SETUP.md`](./docs/HARDWARE_SETUP.md) and [`CONNECT_LLM.md`](./CONNECT_LLM.md)).
 
 <p align="center">
   <img src="./docs/assets/ideal_cam_setup_schematic.png" alt="Camera Setup Schematic" width="100%">

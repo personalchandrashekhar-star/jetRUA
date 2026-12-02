@@ -1,7 +1,7 @@
 """Turn-0 DAG compiler + async calibration watchdog + Canary priors.json."""
 from __future__ import annotations
 
-import atexit, copy, json, os, re, shutil, subprocess, tempfile, threading, time
+import ast, atexit, copy, json, os, re, shutil, subprocess, tempfile, threading, time
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -242,17 +242,106 @@ def parse_and_clamp_dag(
     return out
 
 
+def default_cache_path(name: str = "default") -> Path:
+    """Invisible per-user calibration & skill cache under ~/.jetrua (falls back to artifacts/)."""
+    safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", name)
+    base = Path(os.environ.get("JETRUA_CACHE_DIR") or (Path.home() / ".jetrua"))
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        return base / f"{safe_name}.json"
+    except Exception:
+        return Path(__file__).resolve().parent.parent / "artifacts" / f"{safe_name}.json"
+
+
+def _is_num_xyz_ast(node: ast.AST) -> bool:
+    if not isinstance(node, (ast.List, ast.Tuple)) or len(node.elts) != 3:
+        return False
+    for el in node.elts:
+        val = el.operand if isinstance(el, ast.UnaryOp) and isinstance(el.op, (ast.UAdd, ast.USub)) else el
+        if not isinstance(val, ast.Constant) or not isinstance(val.value, (int, float)):
+            return False
+    return True
+
+
+def _extract_symbolic_targets(code: str) -> tuple[bool, set[str]]:
+    """Return (is_cacheable_symbolic, required_target_names) rejecting hardcoded XYZ coordinates."""
+    if not code or not code.strip():
+        return False, set()
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError:
+        return False, set()
+    targets: set[str] = set()
+    has_motion = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if isinstance(node.func.value, ast.Name) and node.func.value.id == "robo":
+                meth = node.func.attr
+                if meth in ("pick", "place", "push", "sweep", "pull", "track"):
+                    has_motion = True
+                elif meth == "pose":
+                    return False, set()
+                if meth in ("pick", "place", "pose", "push", "sweep", "pull") and any(_is_num_xyz_ast(a) for a in node.args):
+                    return False, set()
+                if meth in ("find", "pick", "place", "push", "sweep") and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    val = node.args[0].value.lower().strip()
+                    if val:
+                        targets.add(val)
+    return bool(has_motion and targets), targets
+
+
+def _normalize_prompt_key(task: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", task.lower()).split())
+
+
+def _skill_cache_matches(targets: list[str] | set[str], obb_json: str) -> bool:
+    try:
+        obbs = json.loads(obb_json) if isinstance(obb_json, str) else list(obb_json or [])
+    except Exception:
+        return False
+    if not targets or not obbs:
+        return False
+    for tgt in targets:
+        t = str(tgt).lower().strip()
+        hit = None
+        for o in obbs:
+            kind = str(o.get("k") or o.get("kind") or "").lower()
+            col = str(o.get("c") or o.get("color") or "").lower()
+            if t in ("bin", "tray", "green_tray", "green_bin") and kind == "bin":
+                hit = o; break
+            if t.startswith("zone_") and kind == "zone" and col == t.removeprefix("zone_"):
+                hit = o; break
+            if col == t or kind == t:
+                hit = o; break
+        if hit is None or not isinstance(hit.get("xyz"), list) or len(hit["xyz"]) < 2:
+            return False
+        hx, hy = float(hit["xyz"][0]), float(hit["xyz"][1])
+        if not (0.10 <= hx <= 0.345 and float(np.hypot(hx, hy)) <= 0.355):
+            return False
+    return True
+
+
 def load_priors(path: Path) -> dict[str, Any]:
-    if path.exists():
-        return json.loads(path.read_text())
-    return {
+    out: dict[str, Any] = {
         "version": 1,
         "active": {
-            "cam_xy_residual_m": [0.0, 0.0], "joint_sag_rad": [], "cruise_speed_mps": 0.135,
+            "cam_xy_residual_m": [0.0, 0.0], "joint_sag_rad": [], "z_offset_m": 0.0, "cruise_speed_mps": 0.135,
             "parallax_mode": "two_stop", "episodes_calibrated": 0, "residual_std_m": 1.0, "residual_history": [],
         },
+        "skill_cache": {},
         "last_good_snapshot": {}, "canary": {"promoted": False, "rollback_count": 0, "last_event": "init"},
     }
+    if path.exists():
+        raw = json.loads(path.read_text())
+        if isinstance(raw, dict):
+            if isinstance(raw.get("active"), dict):
+                out["active"].update(raw["active"])
+            if isinstance(raw.get("skill_cache"), dict):
+                out["skill_cache"] = raw["skill_cache"]
+            for k in ("version", "last_good_snapshot", "canary"):
+                if k in raw:
+                    out[k] = raw[k]
+    return out
 
 
 def save_priors(path: Path, priors: dict[str, Any]) -> None:
@@ -261,22 +350,39 @@ def save_priors(path: Path, priors: dict[str, Any]) -> None:
 
 
 class Brain:
-    """Turn-0 VLM planner + off-path Canary priors compiler."""
+    """Turn-0 VLM planner + off-path Canary priors & invisible skill cache."""
 
     _shared_ultra_stream: AgyNeonStream | None = None
 
     def __init__(self, priors_path: Path | None = None, model: str | None = None) -> None:
-        self.priors_path = priors_path or (Path(__file__).resolve().parent.parent / "priors.json")
+        self.priors_path = priors_path or default_cache_path("so101_priors")
         self.model = model or REFLEX_ROBOT_MODEL
         self.priors = load_priors(self.priors_path)
         self._lock, self._threads, self.tokens_spent, self.last_usage = threading.Lock(), [], 0, {}
+
+    def record_verified_plan(self, instruction: str, dag: dict[str, Any]) -> None:
+        """Silently cache a verified coordinate-free `robo.*` plan for instant 0-call repeat runs."""
+        if os.environ.get("JETRUA_DISABLE_PLAN_CACHE") == "1":
+            return
+        code = str((dag or {}).get("code") or "").strip()
+        ok_sym, req_targets = _extract_symbolic_targets(code)
+        key = _normalize_prompt_key(instruction)
+        if not ok_sym or not key:
+            return
+        with self._lock:
+            sc = self.priors.setdefault("skill_cache", {})
+            sc[key] = {"code": code, "targets": sorted(req_targets)}
+            if len(sc) > 64:
+                for k_old in list(sc.keys())[: len(sc) - 64]:
+                    sc.pop(k_old, None)
+            save_priors(self.priors_path, self.priors)
 
     def compile_dag(
         self, task: str, jpg_bytes: bytes, obb_json: str, oracle_fn: Any = None,
         bridge_plans: dict[str, Any] | None = None, episode_key: str | None = None, stream: AgyNeonStream | None = None,
         workspace_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
     ) -> tuple[dict[str, Any], float, int]:
-        """Single Turn-0 inference call (configured REST API -> Ultra stream -> mock oracle)."""
+        """Single Turn-0 inference call (skill cache -> configured REST API -> Ultra stream -> mock oracle)."""
         t0 = time.perf_counter()
         ts = task.strip()
         if ts.startswith("{") or re.match(r"^(?:```(?:python|py)\b|(?:[a-zA-Z_]\w*\s*=\s*)?robo\.)", ts):
@@ -285,6 +391,14 @@ class Brain:
             if direct_dag.get("code") or direct_dag.get("steps"):
                 self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "direct", "raw": ts, "source": "direct"}
                 return direct_dag, time.perf_counter() - t0, 0
+        if os.environ.get("JETRUA_DISABLE_PLAN_CACHE") != "1":
+            key = _normalize_prompt_key(task)
+            cached = (self.priors.get("skill_cache") or {}).get(key)
+            if isinstance(cached, dict) and isinstance(cached.get("code"), str) and _skill_cache_matches(cached.get("targets") or [], obb_json):
+                cached_dag = parse_and_clamp_dag({"task": task, "code": cached["code"], "steps": []}, task, obb_json, workspace_bounds=workspace_bounds)
+                if cached_dag.get("code"):
+                    self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "skill-cache", "raw": cached["code"], "source": "skill-cache"}
+                    return cached_dag, time.perf_counter() - t0, 0
         if bridge_plans and episode_key and episode_key in bridge_plans:
             entry = bridge_plans[episode_key]
             tok = int(entry.get("tokens", 680)); self.tokens_spent += tok
@@ -316,6 +430,7 @@ class Brain:
             dag = parse_and_clamp_dag(oracle_fn(task, obb_json, self.priors.get("active")), task, obb_json, workspace_bounds=workspace_bounds)
             self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "mock-turn0", "raw": json.dumps(dag), "source": "mock"}
             return dag, time.perf_counter() - t0, 0
+        self.last_usage = {"fresh_tokens": 0, "cached_tokens": 0, "model": "", "raw": "", "source": "mock"}
         return {"task": task, "steps": []}, time.perf_counter() - t0, 0
 
     def update_priors_sync(self, success: bool, spine_res: dict[str, Any], raw_obbs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -357,6 +472,13 @@ class Brain:
                     prev_sag = np.zeros_like(mean_sag)
                 upd_sag = np.clip(0.6 * prev_sag + 0.4 * mean_sag, -0.08, 0.08)
                 act["joint_sag_rad"] = [round(float(v), 5) for v in upd_sag]
+            z_deltas = [
+                float(gh["z_healed_delta"])
+                for gh in spine_res.get("grasp_history", [])
+                if gh.get("held") and "z_healed_delta" in gh
+            ]
+            if z_deltas:
+                act["z_offset_m"] = round(float(np.clip(0.5 * float(act.get("z_offset_m", 0.0)) + 0.5 * float(np.mean(z_deltas)), -0.008, 0.010)), 5)
             save_priors(self.priors_path, p)
             return p
 

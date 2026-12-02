@@ -318,10 +318,10 @@ class ViewerRuntime:
             steps_rec: list[dict[str, Any]] = []
             try:
                 if self.hw_bot is not None:
-                    ok, details = self._execute_hw(text, t0, steps_rec)
+                    ok, details, msg = self._execute_hw(text, t0, steps_rec)
                     mode = f"hw:{self.serial_port}"
                 else:
-                    ok, details = self._execute_sim(text, t0, steps_rec)
+                    ok, details, msg = self._execute_sim(text, t0, steps_rec)
                     mode = f"sim:{self.sim_robot}"
                 wall_s = round(time.perf_counter() - t0, 2)
                 self.last_trajectory = {
@@ -333,8 +333,12 @@ class ViewerRuntime:
                     "num_steps": len(steps_rec),
                     "steps": steps_rec,
                 }
-                self.status = f"{'Done' if ok else 'Completed'} ({wall_s}s, {len(steps_rec)} steps)"
-                self._log(f"{self.status} — {details}")
+                if ok:
+                    self.status = f"Done ({wall_s}s, {len(steps_rec)} steps)"
+                    self._log(f"{self.status} — {details}")
+                else:
+                    self.status = msg or f"Completed ({wall_s}s, {len(steps_rec)} steps)"
+                    self._log(f"{self.status} ({details})")
             except Exception as exc:
                 self.status = f"Error: {exc}"
                 self._log(self.status)
@@ -348,7 +352,7 @@ class ViewerRuntime:
         self.frames["sim_top"] = _crop_16x9_resize(cv2.cvtColor(top_rgb, cv2.COLOR_RGB2BGR), 640, 360)
         self.frames["sim_wrist"] = _crop_16x9_resize(cv2.cvtColor(wrist_rgb, cv2.COLOR_RGB2BGR), 640, 360)
 
-    def _execute_sim(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str]:
+    def _execute_sim(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str, str]:
         h = Harness.from_robot(self.sim_robot, width=320, height=240)
         spec = h.backend if isinstance(h.backend, dict) else {}
         env_obj = spec.get("env")
@@ -415,13 +419,13 @@ class ViewerRuntime:
             self._log(f"Running {self.sim_robot}: {prompt[:80]}")
             seed = 0 if os.environ.get("REFLEX_VLM_MODE") == "mock" else int(time.time()) % 100
             res = h.run(prompt, seed=seed, frame_cb=_frame_cb, step_cb=_step_cb)
-            return res.success, res.details
+            return res.success, res.details, res.message
         finally:
             if ren is not None:
                 ren.close()
             h.close()
 
-    def _execute_hw(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str]:
+    def _execute_hw(self, prompt: str, t0: float, steps_rec: list[dict[str, Any]]) -> tuple[bool, str, str]:
         active_ids = [cid for cid, m in self.cameras.items() if m.get("enabled") and m.get("healthy")]
         wrist_id = "cam_0" if "cam_0" in active_ids else (active_ids[0] if active_ids else None)
         top_id = "cam_1" if "cam_1" in active_ids else (active_ids[-1] if active_ids else wrist_id)
@@ -485,7 +489,7 @@ class ViewerRuntime:
         )
         try:
             res = h.run(prompt)
-            return res.success, res.details
+            return res.success, res.details, res.message
         finally:
             h.close()
 

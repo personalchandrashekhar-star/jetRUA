@@ -218,7 +218,7 @@ class _LoopGuard(ast.NodeTransformer):
 class RoboProxy:
     """Workspace-clamped, op-budgeted robot proxy exposed as `robo` inside Turn-0 Python policies."""
 
-    __slots__ = ("_spine", "_eyes", "_priors", "_ws_lo", "_ws_hi", "_max_ops", "_ops", "_logs", "_last_obb", "_init_obbs", "_ep_cam_delta")
+    __slots__ = ("_spine", "_eyes", "_priors", "_ws_lo", "_ws_hi", "_max_ops", "_ops", "_logs", "_last_obb", "_init_obbs", "_ep_cam_delta", "_held_color", "_place_retries")
 
     def __init__(
         self, spine: Any, eyes: Any = None, priors: dict[str, Any] | None = None,
@@ -231,6 +231,8 @@ class RoboProxy:
         self._last_obb: dict[str, Any] | None = None
         self._init_obbs: list[dict[str, Any]] = list(init_obbs or [])
         self._ep_cam_delta: list[float] = [0.0, 0.0]
+        self._held_color: str | None = None
+        self._place_retries: int = 0
 
     def _tick(self) -> None:
         self._ops += 1
@@ -391,14 +393,31 @@ class RoboProxy:
         if "pursuit" in getattr(self._spine.pick, "__code__", ()).co_varnames:
             pick_kw["pursuit"] = bool(pursuit)
         held, ref_xyz = self._spine.pick(xyz, use_yaw, **pick_kw)
+        self._held_color = hint if (held and isinstance(hint, str) and hint in ("red", "orange", "yellow", "blue", "purple")) else None
         if held and not is_bin and float(np.linalg.norm(np.asarray(ref_xyz[:2]) - raw_xy)) < 0.085:
             self._ep_cam_delta = [round(float(ref_xyz[0] - raw_xy[0]), 5), round(float(ref_xyz[1] - raw_xy[1]), 5)]
         res = {"ok": bool(held), "held": bool(held), "xyz": [round(float(v), 4) for v in ref_xyz], "jaw_deg": round(float(self._spine.jaw_value()), 2)}
         self.log(f"pick {hint or 'xyz'} held={res['held']}")
         return res
 
+    def _verify_placed_xy(self, expected_xy: np.ndarray, color: str) -> float | None:
+        if self._eyes is None or not hasattr(self._spine.env, "observe"):
+            return None
+        obs_after = self._spine.env.observe()
+        top_rgb = obs_after.get("top_rgb") if isinstance(obs_after, dict) else None
+        if not isinstance(top_rgb, np.ndarray) or not np.any(top_rgb > 0):
+            return None
+        obbs_after = self._eyes.extract_top_obbs(top_rgb)
+        hit = next((o for o in obbs_after if o.get("kind") in ("cube", "object") and str(o.get("color")) == color and isinstance(o.get("xyz"), list)), None)
+        if hit is None:
+            return None
+        dx, dy = float(self._ep_cam_delta[0]), float(self._ep_cam_delta[1])
+        hit_xy = np.array([float(hit["xyz"][0]) + dx, float(hit["xyz"][1]) + dy], dtype=np.float64)
+        return float(np.linalg.norm(hit_xy - expected_xy))
+
     def place(self, target_or_xyz: Any, yaw: float = 0.0, pitch_deg: float | None = None, stack_align: bool = False) -> dict[str, Any]:
         self._tick()
+        placed_color, self._held_color = self._held_color, None
         xyz, obb_yaw, hint, is_bin, _ = self._resolve_target(target_or_xyz, for_pick=False)
         if is_bin or hint == "bin":
             xyz[2] = max(float(xyz[2]), 0.036)
@@ -409,8 +428,26 @@ class RoboProxy:
         use_yaw = obb_yaw if (isinstance(target_or_xyz, (dict, str)) and yaw == 0.0) else float(yaw)
         pitch = None if pitch_deg is None else float(np.deg2rad(float(pitch_deg)))
         self._spine.place(xyz, use_yaw, eyes=self._eyes, stack_align=bool(stack_align), target_hint=(hint or "blue"), pitch=pitch)
-        self.log(f"place {hint or 'xyz'} ok={self._spine.last_receipt.get('ok', True)}")
-        return dict(self._spine.last_receipt)
+        rec = dict(self._spine.last_receipt)
+        if rec.get("ok", True) and not (is_bin or hint == "bin") and placed_color is not None:
+            tol = 0.036 if stack_align else 0.048
+            err_xy = self._verify_placed_xy(xyz[:2], placed_color)
+            if err_xy is not None and err_xy > tol:
+                if self._place_retries < 1:
+                    self._place_retries += 1
+                    re_pick = self.pick(placed_color, parallax=False)
+                    if re_pick.get("held"):
+                        xyz2, yaw2, hint2, _, _ = self._resolve_target(target_or_xyz, for_pick=False)
+                        if stack_align:
+                            xyz2[2] = max(float(xyz2[2]), 0.052)
+                        self._spine.place(xyz2, yaw2 if yaw == 0.0 else float(yaw), eyes=self._eyes, stack_align=bool(stack_align), target_hint=(hint2 or hint or "blue"), pitch=pitch)
+                        rec = dict(self._spine.last_receipt)
+                        err_xy = self._verify_placed_xy(xyz2[:2], placed_color)
+                if err_xy is not None and err_xy > tol:
+                    rec = {**rec, "ok": False, "placed_err_m": round(err_xy, 4), "collision": "place_missed_target"}
+                    self._spine.last_receipt = dict(rec)
+        self.log(f"place {hint or 'xyz'} ok={rec.get('ok', True)}")
+        return rec
 
     def push(self, start_xyz: Any, goal_xyz: Any, yaw: float = 0.0) -> dict[str, Any]:
         self._tick()

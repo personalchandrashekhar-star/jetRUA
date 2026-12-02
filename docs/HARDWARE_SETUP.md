@@ -76,19 +76,21 @@ To map 2D webcam pixels onto your desk accurately (`Eyes.top_pixel_to_xy`), moun
 ### 1. Calibrate Robot Servos (Match Model Zero Pose)
 Run your robot's native calibration (e.g. LeRobot `so_follower` calibration) slowly and make sure the **zero (`0°`) pose** matches the URDF/MJCF model's zero pose (`shoulder_pan` straight forward, arm upright/level). Even a `5–8°` zero offset shifts IK by `2–3 cm` on the desk.
 
-### 2. Calibrate Your Fixed Camera Once (Overhead OR Side Tripod)
-Either use a **ChArUco board** or touch **4+ points** (`P1..P4`) on the table with your gripper tip, record their robot FK `(x, y, z)` positions and clicked `(u, v)` pixel coordinates, and solve the exact 6-DoF camera pose:
+### 2. Automatic Camera Alignment (No ChArUco Boards or AprilTags)
+Unlike traditional ROS setups, you **do not** need printed ChArUco boards, AprilTags, or rulers. When connected to a real webcam + arm, `jetRUA` detects its own moving gripper jaw via `auto_calibrate_from_frames` (`solvePnPRansac` + automatic lens FOV fit) and silently caches both camera pose and per-arm Z/sag offsets under `~/.jetrua/`.
+
+If you ever want to pre-compute a static offline file instead, you can optionally pass `>= 4` known 3D-2D correspondences to `jetrua.calibrate_top_camera(...)`:
 
 ```python
 import jetrua
 
-# Works identically for BOTH overhead mounts AND angled side tripods (40°–90°)!
+# Optional offline calibration helper (not required for normal use)
 jetrua.calibrate_top_camera(
     points_3d=[
-        [0.14, -0.10, 0.0],   # P1 (touched with gripper tip)
-        [0.30, -0.10, 0.0],   # P2
-        [0.30,  0.10, 0.0],   # P3
-        [0.14,  0.10, 0.0],   # P4
+        [0.14, -0.10, 0.0],
+        [0.30, -0.10, 0.0],
+        [0.30,  0.10, 0.0],
+        [0.14,  0.10, 0.0],
     ],
     pixels_uv=[
         [180, 120], [460, 125], [470, 290], [175, 285]
@@ -96,7 +98,7 @@ jetrua.calibrate_top_camera(
     width=640,
     height=360,
     fovy=58.0,
-    save_path="artifacts/cam_calib.json",
+    save_path="~/.jetrua/cam_auto_calib.json",
 )
 ```
 
@@ -121,4 +123,4 @@ print(res)
 ### Practical Tips
 - **Matte plain surface:** Avoid glossy tables or table edges matching your object's color (e.g. a red desk border right next to a red cube).
 - **USB on macOS (SO-101 / Feetech):** Many Waveshare/Feetech servo boards do not enumerate over USB-C-to-USB-C cables; use a **USB-A to USB-C data cable** via a hub.
-- **Wrist camera:** Rigidly fix the wrist camera so it doesn't wobble; once calibrated, `jetRUA`'s `priors.json` automatically refines residual XY drift over the first 3–5 episodes.
+- **Wrist camera:** Rigidly fix the wrist camera so it doesn't wobble; once aligned, `jetRUA` automatically tracks residual XY drift and Z-slop in `~/.jetrua/`.

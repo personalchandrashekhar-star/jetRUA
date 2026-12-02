@@ -108,11 +108,24 @@ class Spine:
         self._rollout_datas = [mujoco.MjData(self.m) for _ in range(4)]
         self.last_rollout_ms = 0.0
         self.joint_sag_rad = np.zeros(self.n_arm, dtype=np.float64)
+        self._z_offset_m = 0.0
         self._last_cmd_arm = self.d_real.qpos[self.qadr[: self.n_arm]].copy()
         self.cruise_speed = 0.15
         self.grasp_history: list[dict[str, Any]] = []
         self.last_receipt: dict[str, Any] = {}
         self.skills: dict[str, Any] = {}
+
+    def apply_priors(self, priors: dict[str, Any] | None) -> None:
+        """Apply learned per-arm sag and tabletop Z-slop offsets from cache."""
+        p = priors or {}
+        self.cruise_speed = float(p.get("cruise_speed_mps", self.cruise_speed))
+        raw_sag = p.get("joint_sag_rad")
+        self.joint_sag_rad = (
+            np.clip(np.asarray(raw_sag, dtype=np.float64), -0.04, 0.04)
+            if (isinstance(raw_sag, list) and len(raw_sag) == self.n_arm)
+            else np.zeros(self.n_arm, dtype=np.float64)
+        )
+        self._z_offset_m = float(np.clip(p.get("z_offset_m", 0.0), -0.008, 0.010))
 
     def register_skill(self, name: str, policy: Any) -> None:
         """Register a pluggable 50 Hz callable or LeRobot (.select_action) visuomotor skill."""
@@ -491,6 +504,46 @@ class Spine:
                 return fix
         return None
 
+    def _select_clean_grasp(
+        self, g_xy: np.ndarray, z_grasp: float, y_use: float, pitch: float | None, wrap: bool,
+    ) -> tuple[np.ndarray, float, float, dict[str, Any] | None]:
+        """Screen nominal grasp and, if tight/unsafe, silently test 9 XY/yaw micro-variations in d_sandbox."""
+        jaw_open = self.jaw_to_ctrl(self.cfg.jaw_max)
+
+        def _eval(cx: float, cy: float, cyaw: float) -> tuple[bool, float, dict[str, Any]]:
+            q_hi, _ = self.solve_ik(np.array([cx, cy, z_grasp + 0.065]), cyaw, pitch=pitch, wrap_mod90=wrap)
+            q_lo, err = self.solve_ik(np.array([cx, cy, z_grasp]), cyaw, pitch=pitch, q_seed=q_hi, wrap_mod90=wrap)
+            ok_pf, _ = self._preflight_detail(q_lo, jaw_open)
+            dr = self.dryrun_waypoints([np.append(q_hi, jaw_open), np.append(q_lo, jaw_open)], substeps=6)
+            return ok_pf, float(err), dr
+
+        ok0, err0, dr0 = _eval(float(g_xy[0]), float(g_xy[1]), y_use)
+        if ok0 and dr0["safe"] and err0 < 0.006 and dr0["max_disturb_m"] < 0.004:
+            return g_xy, y_use, 0.065, None
+        offsets = (
+            (0.0, 0.0, 0.0), (0.012, 0.0, 0.0), (-0.012, 0.0, 0.0),
+            (0.0, 0.012, 0.0), (0.0, -0.012, 0.0), (0.0, 0.0, 0.26),
+            (0.0, 0.0, -0.26), (0.010, 0.010, 0.26), (0.0, 0.0, 1.5708 if wrap else -0.26),
+        )
+        best_score: tuple[int, float] | None = None
+        best_res: tuple[np.ndarray, float] | None = None
+        for dx, dy, dyaw in offsets:
+            cx = float(np.clip(g_xy[0] + dx, 0.115, 0.34))
+            cy = float(np.clip(g_xy[1] + dy, -0.20, 0.20))
+            cyaw = float(y_use + dyaw)
+            ok_c, err_c, dr_c = _eval(cx, cy, cyaw)
+            if not ok_c or err_c >= 0.012:
+                continue
+            sc = (1 if dr_c["safe"] else 0, -float(dr_c["max_disturb_m"]) * 10.0 - err_c)
+            if best_score is None or sc > best_score:
+                best_score = sc
+                best_res = (np.array([cx, cy], dtype=np.float64), cyaw)
+        if best_res is not None and best_score is not None and best_score[0] == 1:
+            return best_res[0], best_res[1], 0.065, None
+        if best_res is not None and (not ok0 or err0 >= 0.012):
+            return best_res[0], best_res[1], (0.065 if ok0 and dr0["safe"] else 0.090), dr0
+        return g_xy, y_use, (0.065 if dr0["safe"] else 0.090), (None if dr0["safe"] else dr0)
+
     def pick(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, target_hint: str | None = None,
              parallax: bool = True, parallax_mode: str = "two_stop", max_jump: float | None = None,
              pitch: float | None = None, wrap_mod90: bool = True, pursuit: bool = False) -> tuple[bool, np.ndarray]:
@@ -500,7 +553,7 @@ class Spine:
             cand = eyes.refine_hover_xyz_parallax(self, target_hint, xyz, mode=parallax_mode)
             if max_jump is None or float(np.linalg.norm(cand[:2] - xyz[:2])) < max_jump: xyz = cand
             self.move_tcp(np.array([max(0.115, xyz[0]), xyz[1], max(xyz[2] + 0.065, 0.09)]), yaw, jaw_val=self.cfg.jaw_max, pitch=pitch, wrap_mod90=wrap_mod90)
-        z_grasp = float(np.clip(xyz[2], 0.016, 0.12))
+        z_grasp = float(np.clip(xyz[2] + self._z_offset_m, max(self.z_floor_m + 0.003, 0.012), 0.12))
         thin_rim = str(target_hint or "") in ("bin", "tray", "green_tray")
         jaw_off_m = 0.0 if thin_rim else self.cfg.open_jaw_offset_m
         stall_req = (0.0004 if self.cfg.is_linear_jaw else 0.08) if thin_rim else self.cfg.stall_delta
@@ -510,15 +563,17 @@ class Spine:
             raw = self.env.peek_rgb() if (hasattr(self.env, "peek_rgb") and hasattr(self.env, "has_peek_rgb") and self.env.has_peek_rgb()) else self.env.observe()
             return raw.get("top_rgb") if isinstance(raw, dict) else None
 
-        def _descend_grasp(p_xyz: np.ndarray, dz_hi: float) -> tuple[bool, float]:
+        def _descend_grasp(p_xyz: np.ndarray, dz_hi: float) -> tuple[bool, float, np.ndarray, np.ndarray]:
+            z_tgt = float(np.clip(p_xyz[2], max(self.z_floor_m + 0.003, 0.012), 0.12))
             y_use = (np.pi / 2 if (p_xyz[0] < 0.165 and abs(yaw) > 0.6) else (0.0 if p_xyz[0] < 0.165 else yaw)) if wrap_mod90 else yaw
             wrap = wrap_mod90 and (p_xyz[0] >= 0.165 or y_use == 0.0)
             q_pre, _ = self.solve_ik(p_xyz, y_use, pitch=pitch, wrap_mod90=wrap)
             g_xy = p_xyz[:2] - jaw_off_m * self.fk_tcp(np.append(q_pre, self.jaw_lo))[1][:2, self.cfg.jaw_axis]
             g_xy[0] = max(0.115, float(g_xy[0]))
             if dz_hi == 0.065:
-                dr = self.dryrun_waypoints([self.solve_ik(np.array([g_xy[0], g_xy[1], z_grasp + d]), y_use, pitch=pitch, q_seed=q_pre, wrap_mod90=wrap)[0] for d in (0.065, 0.0)], substeps=6)
-                if not dr["safe"]: dz_hi = 0.090; self.grasp_history.append({"dryrun_unsafe": True, **dr})
+                g_xy, y_use, dz_hi, dr_unsafe = self._select_clean_grasp(g_xy, z_tgt, y_use, pitch, wrap)
+                if dr_unsafe is not None:
+                    self.grasp_history.append({"dryrun_unsafe": True, **dr_unsafe})
             xy_ref = [eyes.fast_target_xy(_peek_top(), target_hint) if use_pursuit else None]
             cur_dz = [dz_hi]
 
@@ -534,24 +589,25 @@ class Spine:
                 xy_ref[0] = xy_now.copy()
                 p_xyz[:2] += delta
                 g_xy[:] = np.clip(g_xy + delta, [0.115, -0.20], [0.34, 0.20])
-                q_p, e_p = self.solve_ik(np.array([g_xy[0], g_xy[1], z_grasp + cur_dz[0]]), y_use, pitch=pitch, q_seed=q_pre, wrap_mod90=wrap)
+                q_p, e_p = self.solve_ik(np.array([g_xy[0], g_xy[1], z_tgt + cur_dz[0]]), y_use, pitch=pitch, q_seed=q_pre, wrap_mod90=wrap)
                 return q_p if e_p < 0.015 else None
 
             for dz, sp in ((dz_hi, None), (0.030, 0.11), (0.0, 0.08)):
                 cur_dz[0] = dz
-                self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp, wrap_mod90=wrap, pitch=pitch, pursuit_fn=(_pursue if use_pursuit else None))
+                self.move_tcp(np.array([g_xy[0], g_xy[1], z_tgt + dz]), y_use, jaw_val=self.cfg.jaw_max, speed=sp, wrap_mod90=wrap, pitch=pitch, pursuit_fn=(_pursue if use_pursuit else None))
             raw_sag = self._last_cmd_arm - self.d_real.qpos[self.qadr[: self.n_arm]]
             sag_vec = np.sign(raw_sag) * np.maximum(0.0, np.abs(raw_sag) - 0.025)
             _, stalled = self.grasp_until_stall(thin_rim=thin_rim)
             fk_g_pos, fk_g_rot = self.fk_tcp(self.d_real.qpos[self.qadr])
             fk_obj_xy = fk_g_pos[:2] + jaw_off_m * fk_g_rot[:2, self.cfg.jaw_axis]
             if self.jaw_value() > (self.cfg.jaw_min + stall_req):
-                self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14, wrap_mod90=wrap, pitch=pitch, check_hold=True)
+                self.move_tcp(np.array([g_xy[0], g_xy[1], z_tgt + 0.10]), y_use, jaw_val=self.cfg.jaw_min, speed=0.14, wrap_mod90=wrap, pitch=pitch, check_hold=True)
                 return self.jaw_value() > (self.cfg.jaw_min + stall_req), stalled, sag_vec, fk_obj_xy
             # Missed grasp: open jaw in place and hover just 5.5 cm directly above target for fast in-place retry
-            self.move_tcp(np.array([g_xy[0], g_xy[1], z_grasp + 0.055]), y_use, jaw_val=self.cfg.jaw_max, speed=0.14, wrap_mod90=wrap, pitch=pitch)
+            self.move_tcp(np.array([g_xy[0], g_xy[1], z_tgt + 0.055]), y_use, jaw_val=self.cfg.jaw_max, speed=0.14, wrap_mod90=wrap, pitch=pitch)
             return False, stalled, sag_vec, fk_obj_xy
         triangulated = bool(eyes is not None and parallax and parallax_mode == "two_stop")
+        z_healed_delta: float | None = None
         held, stalled, sag_vec, fk_obj_xy = _descend_grasp(np.array([xyz[0], xyz[1], z_grasp]), 0.065)
         if not held and eyes is not None:
             local_pts = (
@@ -561,7 +617,19 @@ class Spine:
             fix_xyz = self._wrist_scan(local_pts, eyes, target_hint, self.cfg.jaw_max, max(0.030, z_grasp + 0.015))
             if fix_xyz is not None and (max_jump is None or float(np.linalg.norm(fix_xyz[:2] - xyz[:2])) < max_jump):
                 xyz = np.array([fix_xyz[0], fix_xyz[1], z_grasp])
-            held, stalled, sag_vec, fk_obj_xy = _descend_grasp(xyz, 0.055)
+            else:
+                z_try = max(self.z_floor_m + 0.003, z_grasp - 0.005)
+                if z_try < z_grasp - 1e-4 and self._preflight_detail(self.solve_ik(np.array([xyz[0], xyz[1], z_try]), yaw, pitch=pitch, wrap_mod90=wrap_mod90)[0], self.jaw_to_ctrl(self.cfg.jaw_max))[0]:
+                    z_grasp = z_try
+            held, stalled, sag_vec, fk_obj_xy = _descend_grasp(np.array([xyz[0], xyz[1], z_grasp]), 0.055)
+            if held and abs(z_grasp - float(xyz[2])) > 1e-4:
+                z_healed_delta = round(z_grasp - float(xyz[2]), 5)
+        elif not held:
+            z_try = max(self.z_floor_m + 0.003, z_grasp - 0.005)
+            if z_try < z_grasp - 1e-4 and self._preflight_detail(self.solve_ik(np.array([xyz[0], xyz[1], z_try]), yaw, pitch=pitch, wrap_mod90=wrap_mod90)[0], self.jaw_to_ctrl(self.cfg.jaw_max))[0]:
+                held, stalled, sag_vec, fk_obj_xy = _descend_grasp(np.array([xyz[0], xyz[1], z_try]), 0.055)
+                if held:
+                    z_healed_delta = round(z_try - float(xyz[2]), 5)
         # Earnest local multi-angle/offset exploration for unseen or asymmetric objects if still unheld
         if not held:
             is_known_cube = str(target_hint or "") in CUBE_COLORS
@@ -574,14 +642,17 @@ class Spine:
                     xyz = cand_xyz
                     break
         fk_pos, _ = self.fk_tcp(self.d_real.qpos[self.qadr])
-        self.grasp_history.append({
+        gh_rec: dict[str, Any] = {
             "held": bool(held), "stalled": float(stalled), "triangulated": triangulated,
             "raw_xy": raw_xy.tolist(),
             "fk_xy": [round(float(fk_obj_xy[0]), 5), round(float(fk_obj_xy[1]), 5)],
             "triang_xy": [round(float(xyz[0]), 5), round(float(xyz[1]), 5)],
             "tcp_z": float(fk_pos[2]),
             "joint_sag_rad": [round(float(v), 5) for v in sag_vec],
-        })
+        }
+        if z_healed_delta is not None:
+            gh_rec["z_healed_delta"] = z_healed_delta
+        self.grasp_history.append(gh_rec)
         return bool(held), xyz
 
     def place(self, xyz: np.ndarray, yaw: float = 0.0, eyes: Any = None, stack_align: bool = False,
@@ -589,10 +660,12 @@ class Spine:
         xyz = np.asarray(xyz, dtype=np.float64).copy()
         self.move_tcp(np.array([xyz[0], xyz[1], max(xyz[2] + 0.085, 0.12)]), yaw, jaw_val=self.cfg.jaw_min, pitch=pitch, wrap_mod90=wrap_mod90, check_hold=True)
         if self.last_receipt.get("dropped"):
+            self.last_receipt = {**self.last_receipt, "ok": False, "placed": False, "collision": "dropped_in_transit"}
             return
         if stack_align and eyes is not None:
             self.move_tcp(np.array([max(0.14, xyz[0]), float(np.clip(xyz[1] + 0.050, -0.14, 0.15)), 0.145]), 0.0, jaw_val=self.cfg.jaw_min, check_hold=True)
             if self.last_receipt.get("dropped"):
+                self.last_receipt = {**self.last_receipt, "ok": False, "placed": False, "collision": "dropped_in_transit"}
                 return
             if (b := eyes.locate_in_wrist(self, target_hint or "blue", approx_z=0.024)) is not None and np.linalg.norm(b[:2] - xyz[:2]) < 0.065:
                 xyz[0], xyz[1] = b[0], b[1]
@@ -601,6 +674,7 @@ class Spine:
             if z_wp >= z_drop:
                 self.move_tcp(np.array([xyz[0], xyz[1], z_wp]), yaw, jaw_val=self.cfg.jaw_min, speed=0.07, pitch=pitch, wrap_mod90=wrap_mod90, check_hold=True)
                 if self.last_receipt.get("dropped"):
+                    self.last_receipt = {**self.last_receipt, "ok": False, "placed": False, "collision": "dropped_in_transit"}
                     return
         q_arm, j_start = self.d_real.qpos[self.qadr[: self.n_arm]].copy(), self.jaw_value()
         j_rel = min(self.cfg.jaw_max, j_start + (0.015 if self.cfg.is_linear_jaw else 14.0))
@@ -917,9 +991,9 @@ class Spine:
         return held
 
     def execute_dag(self, dag: dict[str, Any], eyes: Any = None, priors: dict[str, Any] | None = None, replan_fn: Any = None) -> dict[str, Any]:
-        p = priors or {}; self.cruise_speed, p_mode = float(p.get("cruise_speed_mps", 0.15)), str(p.get("parallax_mode", "two_stop"))
-        raw_sag_p = p.get("joint_sag_rad")
-        self.joint_sag_rad = np.asarray(raw_sag_p, dtype=np.float64) if (isinstance(raw_sag_p, list) and len(raw_sag_p) == self.n_arm) else np.zeros(self.n_arm, dtype=np.float64)
+        p = priors or {}
+        self.apply_priors(p)
+        p_mode = str(p.get("parallax_mode", "two_stop"))
         self.grasp_history.clear(); ep_cam_delta, misses, goals, sweeps, last_pick = np.zeros(2), 0, [], [], (None, True)
         carrying, carry_yaw, carry_w90 = False, 0.0, True
         obs_obbs = eyes.extract_top_obbs(self.env.observe()["top_rgb"]) if eyes is not None else []

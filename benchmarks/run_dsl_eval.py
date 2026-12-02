@@ -101,6 +101,7 @@ def main() -> int:
         os.environ["REFLEX_VLM_MODE"] = "mock"
     else:
         os.environ["REFLEX_VLM_MODE"] = "live"
+    os.environ["JETRUA_DISABLE_PLAN_CACHE"] = "1"
 
     model_id = os.environ.get("AGY_MODEL") or "gemini-4-neon-low"
     workers = args.workers if args.workers > 0 else (1 if args.mock else 4)

@@ -19,7 +19,7 @@ import cv2
 import mujoco
 import numpy as np
 
-from jetrua.brain import Brain, is_noop_instruction, mock_neon_plan
+from jetrua.brain import Brain, default_cache_path, is_noop_instruction, mock_neon_plan
 from jetrua.eyes import Eyes
 from jetrua.llm import active_config
 from jetrua.spine import HOME_DEG, Spine, solve_ik_generic
@@ -55,7 +55,7 @@ def _want_webp() -> bool:
 
 
 def _vlm_calls(br: Brain) -> int:
-    return 0 if str(br.last_usage.get("source") or "mock") in ("mock", "direct", "llm-error", "ultra-error") else 1
+    return 0 if str(br.last_usage.get("source") or "mock") in ("mock", "direct", "skill-cache", "llm-error", "ultra-error") else 1
 
 
 def _trim_ram() -> None:
@@ -140,6 +140,7 @@ class RunResult:
     task: str
     priors_residual_mm: list[float] = field(default_factory=lambda: [0.0, 0.0])
     details: str = ""
+    message: str = ""
 
 
 def build_so101_world(assets_dir: Path = ASSETS_DIR) -> mujoco.MjModel:
@@ -1231,30 +1232,167 @@ def from_robot(target: str | Path = "so101", tcp_site: str | None = None, wrist_
 
 def calibrate_top_camera(
     points_3d: Any, pixels_uv: Any, width: int, height: int,
-    fovy: float = 58.0, wrist_fovy: float = 60.0, save_path: str | Path | None = None,
+    fovy: float | None = 58.0, wrist_fovy: float = 60.0, save_path: str | Path | None = None,
+    use_ransac: bool = False,
 ) -> dict[str, Any]:
-    """Solve real-world 6-DoF top camera pose (`top_pos`, `top_quat`) from >=4 touched 3D-2D correspondences."""
+    """Solve real-world 6-DoF top camera pose (`top_pos`, `top_quat`) from >=4 3D-2D correspondences (auto-fits `fovy` if None)."""
     pts3 = np.asarray(points_3d, dtype=np.float64).reshape(-1, 3)
     pts2 = np.asarray(pixels_uv, dtype=np.float64).reshape(-1, 2)
     if len(pts3) < 4 or len(pts3) != len(pts2):
         raise ValueError("calibrate_top_camera requires >= 4 matched 3D-2D points")
-    fy = (height / 2.0) / np.tan(np.deg2rad(float(fovy)) / 2.0)
-    K = np.array([[fy, 0.0, width / 2.0], [0.0, fy, height / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    ok, rvec, tvec = cv2.solvePnP(pts3, pts2, K, None, flags=cv2.SOLVEPNP_SQPNP)
-    if not ok:
-        raise RuntimeError("cv2.solvePnP failed to converge on calibration points")
-    rvec, tvec = cv2.solvePnPRefineLM(pts3, pts2, K, None, rvec, tvec)
+
+    def _solve_for_fov(fov_deg: float) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, int]:
+        fy = (height / 2.0) / np.tan(np.deg2rad(float(fov_deg)) / 2.0)
+        K = np.array([[fy, 0.0, width / 2.0], [0.0, fy, height / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        p3, p2 = pts3, pts2
+        inliers_n = len(p3)
+        if use_ransac and len(p3) >= 5:
+            ok_r, _, _, inl = cv2.solvePnPRansac(p3, p2, K, None, reprojectionError=8.0, confidence=0.99, flags=cv2.SOLVEPNP_EPNP)
+            if ok_r and inl is not None and len(inl) >= 4:
+                idx = inl.reshape(-1)
+                p3, p2, inliers_n = p3[idx], p2[idx], int(len(idx))
+        ok, rvec, tvec = cv2.solvePnP(p3, p2, K, None, flags=cv2.SOLVEPNP_SQPNP)
+        if not ok:
+            ok, rvec, tvec = cv2.solvePnP(p3, p2, K, None, flags=cv2.SOLVEPNP_ITERATIVE)
+        if not ok:
+            raise RuntimeError("cv2.solvePnP failed to converge on calibration points")
+        rvec, tvec = cv2.solvePnPRefineLM(p3, p2, K, None, rvec, tvec)
+        proj, _ = cv2.projectPoints(p3, rvec, tvec, K, None)
+        rmse = float(np.sqrt(np.mean(np.sum((proj.reshape(-1, 2) - p2) ** 2, axis=1))))
+        return rmse, rvec, tvec, K, inliers_n
+
+    if fovy is None:
+        fov_cands = [float(f) for f in range(42, 82, 2)] if float(np.ptp(pts3[:, 2])) > 0.02 else [58.0]
+        best = None
+        for f_try in fov_cands:
+            try:
+                res_f = _solve_for_fov(f_try)
+                if best is None or res_f[0] < best[0]:
+                    best = (*res_f, f_try)
+            except Exception:
+                continue
+        if best is None:
+            raise RuntimeError("cv2.solvePnP failed to converge across FOV sweep")
+        rmse, rvec, tvec, _, inliers_n, use_fov = best
+    else:
+        use_fov = float(fovy)
+        rmse, rvec, tvec, _, inliers_n = _solve_for_fov(use_fov)
+
     R_cv, _ = cv2.Rodrigues(rvec)
     R_cam_to_world = R_cv.T @ np.diag([1.0, -1.0, -1.0])
     top_pos = (-R_cv.T @ tvec).reshape(3)
     q_mj = np.zeros(4, dtype=np.float64)
     mujoco.mju_mat2Quat(q_mj, R_cam_to_world.reshape(9))
-    calib = {"width": int(width), "height": int(height), "top_pos": [round(float(v), 5) for v in top_pos], "top_quat": [round(float(v), 6) for v in q_mj], "top_fovy": float(fovy), "wrist_fovy": float(wrist_fovy)}
+    calib = {
+        "width": int(width), "height": int(height),
+        "top_pos": [round(float(v), 5) for v in top_pos],
+        "top_quat": [round(float(v), 6) for v in q_mj],
+        "top_fovy": float(use_fov), "wrist_fovy": float(wrist_fovy),
+        "reproj_rmse_px": round(rmse, 3), "inliers": inliers_n,
+    }
     if save_path is not None:
         p = Path(save_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(calib, indent=2) + "\n")
     return calib
+
+
+def detect_gripper_motion_uv(rgb_a: np.ndarray, rgb_b: np.ndarray) -> tuple[float, float] | None:
+    """Locate moving gripper jaw centroid (u, v) between two stationary-arm frames with jaw open vs. closed."""
+    if rgb_a.shape[:2] != rgb_b.shape[:2] or rgb_a.ndim < 2:
+        return None
+    g_a = cv2.cvtColor(rgb_a, cv2.COLOR_RGB2GRAY) if rgb_a.ndim == 3 else rgb_a
+    g_b = cv2.cvtColor(rgb_b, cv2.COLOR_RGB2GRAY) if rgb_b.ndim == 3 else rgb_b
+    diff = cv2.GaussianBlur(cv2.absdiff(g_a, g_b), (3, 3), 0)
+    if float(diff.max()) < 16.0:
+        return None
+    thresh = max(16, int(np.percentile(diff, 99.1)))
+    _, mask = cv2.threshold(diff, thresh, 255, cv2.THRESH_BINARY)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    h, w = diff.shape[:2]
+    best = max(cnts, key=cv2.contourArea)
+    area = float(cv2.contourArea(best))
+    if area < 12.0 or area > 0.06 * h * w:
+        return None
+    mom = cv2.moments(best)
+    if mom["m00"] <= 1e-6:
+        return None
+    return float(mom["m10"] / mom["m00"]), float(mom["m01"] / mom["m00"])
+
+
+def auto_calibrate_from_frames(
+    fk_points_3d: Any, frame_pairs: list[tuple[np.ndarray, np.ndarray]],
+    fovy: float | None = None, wrist_fovy: float = 60.0, save_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Zero-click camera calibration from gripper FK points + open/closed frame pairs (no tags or clicks)."""
+    pts3_list: list[list[float]] = []
+    pts2_list: list[list[float]] = []
+    img_wh: tuple[int, int] | None = None
+    for fk3, (fa, fb) in zip(fk_points_3d, frame_pairs):
+        uv = detect_gripper_motion_uv(fa, fb)
+        if uv is not None:
+            pts3_list.append([float(v) for v in fk3])
+            pts2_list.append([uv[0], uv[1]])
+            img_wh = (int(fa.shape[1]), int(fa.shape[0]))
+    if len(pts3_list) < 4 or img_wh is None:
+        return None
+    pts3_arr = np.asarray(pts3_list, dtype=np.float64)
+    if float(np.max(np.ptp(pts3_arr, axis=0))) < 0.03:
+        return None
+    try:
+        cal = calibrate_top_camera(pts3_arr, np.asarray(pts2_list, dtype=np.float64), img_wh[0], img_wh[1], fovy=fovy, wrist_fovy=wrist_fovy, save_path=save_path, use_ransac=True)
+    except Exception:
+        return None
+    if float(cal.get("reproj_rmse_px", 99.0)) > 8.0:
+        return None
+    return cal
+
+
+def explain_failure(
+    instruction: str, ok: bool, details: str = "", obbs: list[dict[str, Any]] | None = None,
+    spine_res: dict[str, Any] | None = None,
+) -> str:
+    """Translate simulator/controller failures into plain-English user feedback."""
+    if ok:
+        return "Done."
+    det_low = (details or "").lower()
+    receipt_txt = " ".join(str(x) for x in ((spine_res or {}).get("logs") or []))
+    low = (instruction or "").lower()
+    if "noop_instruction" in det_low:
+        return "No robot action requested — type a physical task like 'put the red cube into the green bin'."
+    if "external_tug" in det_low or "external_tug" in receipt_txt:
+        return "Paused and yielded because something pushed the arm."
+    if "collision:bin_wall" in det_low or "collision:bin_wall" in receipt_txt:
+        return "Stopped before moving because the bin wall blocks the gripper from this angle."
+    if any(k in det_low or k in receipt_txt for k in ("collision:", "z_floor", "keepout")):
+        return "Stopped before moving because that path would hit the table or a nearby object."
+    mentioned = [c for c in ("red", "blue", "yellow", "green", "orange", "purple", "bin") if c in low]
+    seen = {str(o.get("color") or "").lower() for o in (obbs or [])} | ({ "bin" } if any(str(o.get("kind") or "") == "bin" for o in (obbs or [])) else set())
+    if obbs is not None and not obbs:
+        return "Camera didn't spot any objects on the desk — check that the workspace is lit and unobstructed."
+    for col in mentioned:
+        if col not in seen and obbs:
+            return f"Couldn't see the {col} object in the camera view — make sure it's inside the frame."
+    for col in mentioned:
+        for o in (obbs or []):
+            oc = "bin" if str(o.get("kind") or "") == "bin" else str(o.get("color") or "").lower()
+            if oc == col and isinstance(o.get("xyz"), list) and len(o["xyz"]) >= 2:
+                ox, oy = float(o["xyz"][0]), float(o["xyz"][1])
+                r = float(np.hypot(ox, oy))
+                if r > 0.345:
+                    cm = max(1, int(round((r - 0.34) * 100.0)))
+                    return f"The {col} object is ~{cm} cm outside the arm's reach — slide it slightly closer to the base."
+                if ox < 0.09:
+                    return f"The {col} object is too close to the robot base — slide it forward into the workspace."
+    if any(k in det_low or k in receipt_txt for k in ("place_missed_target", "dropped_in_transit", "dropped_mid_motion", "stack_xy_err")):
+        return "Picked the object, but it slipped off the target spot on release — try running again."
+    gh = (spine_res or {}).get("grasp_history") or []
+    if "held=false" in det_low or "held=false" in receipt_txt.lower() or (gh and not any(bool(g.get("held")) for g in gh)):
+        return "Gripper closed without getting a solid hold — try nudging the object slightly away from edges or neighbors."
+    return f"Couldn't finish that move cleanly ({details or 'unknown error'})."
 
 
 def load_camera_calibration(path: str | Path) -> dict[str, Any]:
@@ -1324,7 +1462,13 @@ class LeRobotAdapter:
     ) -> None:
         self.robot, self.use_degrees, self.dry_run, self.allow_replan = robot, use_degrees, dry_run, allow_replan
         self.uvc_settle_s, self.workspace_bounds = float(uvc_settle_s), workspace_bounds
-        self._custom_cams = load_camera_calibration(calib_path) if (calib_path and Path(calib_path).exists()) else cameras
+        auto_cal_p = default_cache_path("cam_auto_calib")
+        self._custom_cams = (
+            load_camera_calibration(calib_path) if (calib_path and Path(calib_path).exists())
+            else (cameras if cameras is not None else (load_camera_calibration(auto_cal_p) if auto_cal_p.exists() else None))
+        )
+        self._auto_cal_pts3: list[np.ndarray] = []
+        self._auto_cal_pairs: list[tuple[np.ndarray, np.ndarray]] = []
         self._sim_env = SO101BenchEnv("so101_pick_place", width=320, height=240)
         for cn in ("cube_red", "cube_blue", "cube_yellow", "bin"):
             self._sim_env._hide_body(cn, free=True)
@@ -1342,6 +1486,17 @@ class LeRobotAdapter:
 
     def register_skill(self, name: str, policy: Any) -> None:
         self._spine.register_skill(name, policy)
+
+    def auto_calibrate_step(self, fk_xyz: Any, rgb_open: np.ndarray, rgb_closed: np.ndarray) -> dict[str, Any] | None:
+        """Feed one stationary jaw open/closed pair to silently auto-calibrate camera extrinsics + FOV."""
+        self._auto_cal_pts3.append(np.asarray(fk_xyz, dtype=np.float64)[:3])
+        self._auto_cal_pairs.append((rgb_open, rgb_closed))
+        self._auto_cal_pts3 = self._auto_cal_pts3[-12:]
+        self._auto_cal_pairs = self._auto_cal_pairs[-12:]
+        cal = auto_calibrate_from_frames(self._auto_cal_pts3, self._auto_cal_pairs, fovy=None, save_path=default_cache_path("cam_auto_calib"))
+        if cal is not None:
+            self._custom_cams = load_camera_calibration(default_cache_path("cam_auto_calib"))
+        return cal
 
     def close(self) -> None:
         if getattr(self, "_sim_env", None) is not None:
@@ -1387,7 +1542,7 @@ class LeRobotAdapter:
         _, top, wrist = self._sync_from_obs(obs)
         base_cams = self._custom_cams if self._custom_cams is not None else self._sim_env.nominal_cameras()
         cams = {**base_cams, "width": int(top.shape[1]), "height": int(top.shape[0])}
-        br = brain or Brain(priors_path=ROOT / "artifacts" / "lerobot_priors.json")
+        br = brain or Brain(priors_path=default_cache_path("lerobot_priors"))
         ws_xy = ((self.workspace_bounds[0][0], self.workspace_bounds[1][0]), (self.workspace_bounds[0][1], self.workspace_bounds[1][1])) if self.workspace_bounds else ((0.08, 0.36), (-0.22, 0.22))
         eyes = Eyes(cams, priors=br.priors["active"], workspace_bounds=ws_xy)
         obbs = eyes.extract_top_obbs(top) if bool(np.any(top > 0)) else []
@@ -1424,7 +1579,10 @@ class LeRobotAdapter:
                 br.update_priors_sync(True, res, obbs)
             ok = bool(hw_held) if gh else bool(self.dry_run and dispatched > 0)
             details = f"{'actions_dispatched_hw_held' if hw_held else 'actions_dispatched_unverified_hw'} steps={dispatched} dry_run={self.dry_run}"
-        return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details)
+        if ok and (vlm_calls + extra[0]) > 0:
+            br.record_verified_plan(instruction, dag)
+        human_msg = explain_failure(instruction, ok, details, obbs=obbs, spine_res=res)
+        return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "lerobot", instruction, [round(float(v) * 1000.0, 2) for v in br.priors["active"]["cam_xy_residual_m"]], details, human_msg)
 
 
 def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | None = None, frame_cb: Any = None, skills: dict[str, Any] | None = None) -> RunResult:
@@ -1455,7 +1613,7 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
     finally:
         ren.close()
     t_pos, t_rot, t_quat, t_fovy = _nominal_cam_pose(m, top_cam)
-    br = brain or Brain(priors_path=ROOT / "artifacts" / "custom_mujoco_priors.json")
+    br = brain or Brain(priors_path=default_cache_path("custom_mujoco_priors"))
     ws_custom = ((0.06, -0.30, 0.005), (0.45, 0.30, 0.30))
     eyes = Eyes({"width": 320, "height": 240, "top_pos": t_pos, "top_rot": t_rot, "top_quat": t_quat, "top_fovy": t_fovy, "wrist_fovy": 60.0}, priors=br.priors["active"], workspace_bounds=((0.06, 0.45), (-0.30, 0.30)))
     obbs = eyes.extract_top_obbs(top_rgb)
@@ -1620,7 +1778,8 @@ def _run_custom_mujoco(spec: dict[str, Any], instruction: str, brain: Brain | No
         if steps[-1].get("op") == "inspect":
             last_xyz[2] = max(0.08, float(last_xyz[2]))
         ok = bool(float(np.linalg.norm(d.site_xpos[sid] - last_xyz)) < 0.035)
-    return RunResult(ok, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], f"joints={len(arm_jnts)} src=eyes_top_cam dz={moved_dz:.3f} dxy={moved_dxy:.3f}")
+    det_c = f"joints={len(arm_jnts)} src=eyes_top_cam dz={moved_dz:.3f} dxy={moved_dxy:.3f}"
+    return RunResult(ok, round(time.perf_counter() - t0, 4), calls, tok, spec["kind"], instruction, [0.0, 0.0], det_c, explain_failure(instruction, ok, det_c))
 
 
 class Harness:
@@ -1628,7 +1787,7 @@ class Harness:
 
     def __init__(self, backend: Any, name: str = "so101", allow_replan: bool | None = None) -> None:
         self.backend, self.name, self.allow_replan = backend, name, allow_replan
-        self.brain = Brain(priors_path=ROOT / "artifacts" / f"{name.replace(':', '_')}_priors.json")
+        self.brain = Brain(priors_path=default_cache_path(f"{name.replace(':', '_')}_priors"))
         self.skills: dict[str, Any] = {}
 
     def register_skill(self, name: str, policy: Any) -> None:
@@ -1673,7 +1832,7 @@ class Harness:
             dag, _, tok = self.brain.compile_dag(instruction, jpg, oj, oracle_fn=mock_neon_plan, workspace_bounds=((0.10, -0.30, 0.005), (0.55, 0.30, 0.30)))
             eyes.resolve_step_boxes(dag, obbs)
             if is_noop_instruction(instruction):
-                return RunResult(False, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], "noop_instruction")
+                return RunResult(False, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], "noop_instruction", explain_failure(instruction, False, "noop_instruction", obbs=obbs))
             explicit = tuple(c for c in ("red", "blue") if c in low)
             from_dag = tuple(dict.fromkeys(str(s.get("target")) for s in dag.get("steps", []) if s.get("op") == "pick" and s.get("target") in ("red", "blue")))
             targets = explicit if 0 < len(explicit) < 2 else (from_dag if (from_dag and _vlm_calls(self.brain) > 0) else ("red", "blue"))
@@ -1687,7 +1846,9 @@ class Harness:
             ok, sim_s, details = env.run_closed_loop(seed=seed, do_reset=False, step_fn=(_rebot_step if callable(step_cb) else None), targets=targets, dag=dag, skills=self.skills)
             if callable(frame_cb):
                 frame_cb(env.model, env.data, "top_cam", "wrist_cam")
-            return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], f"{details} sim_s={sim_s}")
+            if ok and _vlm_calls(self.brain) > 0:
+                self.brain.record_verified_plan(instruction, dag)
+            return RunResult(ok, round(time.perf_counter() - t0, 3), _vlm_calls(self.brain), tok, "rebot", env.task, [0.0, 0.0], f"{details} sim_s={sim_s}", explain_failure(instruction, ok, details, obbs=obbs))
         if isinstance(env, SO101BenchEnv):
             task = instruction if instruction in TASKS else ("so101_stack_cubes" if ("stack" in low or "on top of" in low or "onto" in low) else "so101_sort_two" if "sort" in low else "so101_push_sweep" if ("sweep" in low or "push" in low) else "so101_pick_place")
             env.task = task
@@ -1729,10 +1890,14 @@ class Harness:
                     ok = bool(not res.get("escalated") and sp_s.last_receipt.get("ok", True))
                     msg = f"pose_exec ok={ok} tcp={sp_s.last_receipt.get('tcp_xyz')}"
                 self.brain.update_priors_sync(ok, res, obbs)
+                if ok and (vlm_calls + extra[0]) > 0:
+                    self.brain.record_verified_plan(instruction, dag)
             finally:
                 env.step_ctrl = orig_step  # type: ignore[method-assign]
             if callable(frame_cb):
                 frame_cb(env.model, env.data, "top_cam", "wrist_cam")
             sim_s = round(env.ctrl_steps * 0.02, 2)
-            return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], f"{msg} sim_s={sim_s}")
+            det_s = f"{msg} sim_s={sim_s}"
+            human_msg = explain_failure(instruction, ok, det_s, obbs=obbs, spine_res=res)
+            return RunResult(ok, round(time.perf_counter() - t0, 3), vlm_calls + extra[0], tok + extra[1], "so101", task, [round(v * 1000, 2) for v in self.brain.priors["active"]["cam_xy_residual_m"]], det_s, human_msg)
         return _run_custom_mujoco(self.backend, instruction, brain=self.brain, frame_cb=frame_cb, skills=self.skills)

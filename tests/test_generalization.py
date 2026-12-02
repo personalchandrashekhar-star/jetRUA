@@ -369,3 +369,115 @@ def test_pick_up_green_tray_and_hold_mid_air_ignores_dark_block() -> None:
         assert float(p_bin1[2]) > 0.065, f"Green tray was not lifted & held mid-air on VLM Run 2 DAG! z={p_bin1[2]:.4f}"
     finally:
         env.close()
+
+
+def test_invisible_ux_auto_aim_jaw_wiggle_calib_skill_cache_and_plain_errors(tmp_path: Path) -> None:
+    import json
+    import os
+    import mujoco
+    from jetrua import (
+        Brain,
+        Eyes,
+        SO101BenchEnv,
+        Spine,
+        auto_calibrate_from_frames,
+        explain_failure,
+        from_robot,
+    )
+    from jetrua.robots import _quat_mul, _euler_to_quat
+
+    # 1. Zero-click jaw-wiggle self-calibration in real MuJoCo (no tags, no clicks, unknown camera pose + FOV)
+    env = SO101BenchEnv("so101_pick_place", width=320, height=240)
+    try:
+        env.reset(seed=2)
+        env.model.cam_pos[env.top_cam_id] = env.cam_pos0[env.top_cam_id] + np.array([0.04, -0.05, 0.03])
+        env.model.cam_quat[env.top_cam_id] = _quat_mul(env.cam_quat0[env.top_cam_id], _euler_to_quat(*np.deg2rad([6.0, -5.0, 8.0])))
+        mujoco.mj_forward(env.model, env.data)
+        jaw_gid = env.model.geom("moving_jaw_box3").id
+        sp = Spine(env)
+        poses = (
+            ([0.16, -0.10, 0.06], 0.0),
+            ([0.27, -0.11, 0.08], 0.0),
+            ([0.28, 0.10, 0.07], 0.0),
+            ([0.16, 0.11, 0.06], 0.0),
+            ([0.22, -0.05, 0.15], 0.2),
+            ([0.24, 0.06, 0.14], -0.2),
+            ([0.19, 0.01, 0.11], 0.0),
+        )
+        fk_pts, frame_pairs = [], []
+        for xyz, yaw in poses:
+            q_arm, _ = sp.solve_ik(np.array(xyz, dtype=np.float64), yaw)
+            env.data.qpos[sp.qadr[: sp.n_arm]] = q_arm
+            env.data.ctrl[sp.act_ids[: sp.n_arm]] = q_arm
+            env.data.qpos[sp.qadr[-1]] = sp.jaw_to_ctrl(sp.cfg.jaw_max)
+            env.data.ctrl[sp.act_ids[-1]] = sp.jaw_to_ctrl(sp.cfg.jaw_max)
+            mujoco.mj_forward(env.model, env.data)
+            p_open = env.data.geom_xpos[jaw_gid].copy()
+            env.renderer.update_scene(env.data, camera="top_cam")
+            rgb_open = env.renderer.render().copy()
+
+            env.data.qpos[sp.qadr[-1]] = sp.jaw_to_ctrl(sp.cfg.jaw_min)
+            env.data.ctrl[sp.act_ids[-1]] = sp.jaw_to_ctrl(sp.cfg.jaw_min)
+            mujoco.mj_forward(env.model, env.data)
+            p_closed = env.data.geom_xpos[jaw_gid].copy()
+            env.renderer.update_scene(env.data, camera="top_cam")
+            rgb_closed = env.renderer.render().copy()
+
+            fk_pts.append(0.5 * (p_open + p_closed))
+            frame_pairs.append((rgb_open, rgb_closed))
+
+        cal = auto_calibrate_from_frames(fk_pts, frame_pairs, fovy=None, save_path=tmp_path / "auto_cal.json")
+        assert cal is not None and cal["reproj_rmse_px"] < 5.0 and (tmp_path / "auto_cal.json").exists()
+        # Move arm back home and verify calibrated Eyes localizes the real red cube within 1.8 cm
+        q_home = np.deg2rad([0.0, -98.0, 95.0, -75.0, 0.0, 45.0])
+        env.data.qpos[sp.qadr], env.data.ctrl[sp.act_ids] = q_home, q_home
+        mujoco.mj_forward(env.model, env.data)
+        env.renderer.update_scene(env.data, camera="top_cam")
+        top_rgb = env.renderer.render().copy()
+        eyes_cal = Eyes(cal)
+        obbs = eyes_cal.extract_top_obbs(top_rgb)
+        red_obb = next(o for o in obbs if o["color"] == "red")
+        true_red_xy = env.data.xpos[env.model.body("cube_red").id][:2]
+        assert float(np.linalg.norm(np.array(red_obb["xyz"][:2]) - true_red_xy)) < 0.018
+
+        # 2. Silent 9-way shadow auto-aim shifts clear of a bin-wall keepout blocking nominal (0, 0)
+        sp.set_obstacle_obbs([{"kind": "bin", "color": "green", "xyz": [0.22, 0.040, 0.02], "dims_m": [0.08, 0.08]}])
+        g_clean, _, dz_clean, dr_bad = sp._select_clean_grasp(np.array([0.22, 0.0], dtype=np.float64), 0.018, 0.0, None, True)
+        assert dr_bad is None and float(np.linalg.norm(g_clean - [0.22, 0.0])) >= 0.010 and dz_clean == 0.065
+    finally:
+        env.close()
+
+    # 3. Instant symbolic skill cache (0 VLM calls on repeat prompts with new positions; safe miss on wrong targets)
+    prev_disable = os.environ.pop("JETRUA_DISABLE_PLAN_CACHE", None)
+    try:
+        br = Brain(priors_path=tmp_path / "priors.json")
+        code_sym = 'r = robo.pick("red")\nif r["held"]:\n    robo.place("bin")'
+        br.record_verified_plan("Put the red cube into the green bin.", {"task": "pick_place", "code": code_sym, "steps": []})
+        oj_moved = json.dumps([
+            {"id": "1", "c": "red", "k": "cube", "xyz": [0.26, -0.09, 0.0175], "y": 0.1},
+            {"id": "2", "c": "green", "k": "bin", "xyz": [0.21, 0.13, 0.02], "y": 0.0},
+        ])
+        dag_hit, _, tok_hit = br.compile_dag("Put the red cube into the green bin!", b"", oj_moved)
+        assert br.last_usage.get("source") == "skill-cache" and tok_hit == 0 and dag_hit.get("code") == code_sym
+
+        oj_wrong = json.dumps([
+            {"id": "1", "c": "purple", "k": "cube", "xyz": [0.26, -0.09, 0.0175], "y": 0.1},
+            {"id": "2", "c": "green", "k": "bin", "xyz": [0.21, 0.13, 0.02], "y": 0.0},
+        ])
+        dag_miss, _, _ = br.compile_dag("Put the red cube into the green bin", b"", oj_wrong)
+        assert br.last_usage.get("source") != "skill-cache" and not dag_miss.get("code")
+
+        # Hardcoded coordinates must NOT be cached across layouts
+        br.record_verified_plan("Hover fixed", {"task": "pose", "code": "robo.pose([0.22, 0.0, 0.12])", "steps": []})
+        assert "hover fixed" not in (br.priors.get("skill_cache") or {})
+    finally:
+        if prev_disable is not None:
+            os.environ["JETRUA_DISABLE_PLAN_CACHE"] = prev_disable
+
+    # 4. Plain-English blocker feedback
+    msg_reach = explain_failure("pick the red cube", False, "", obbs=[{"kind": "cube", "color": "red", "xyz": [0.41, 0.0, 0.018]}])
+    assert "outside the arm's reach" in msg_reach
+    assert "bin wall" in explain_failure("place red in bin", False, "collision:bin_wall")
+    msg_miss = explain_failure("pick the purple cube", False, "", obbs=[{"kind": "cube", "color": "red", "xyz": [0.22, 0.0, 0.018]}])
+    assert "purple" in msg_miss
+    assert callable(from_robot)
